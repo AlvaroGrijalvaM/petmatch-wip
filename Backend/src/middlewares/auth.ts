@@ -1,7 +1,8 @@
 import { NextFunction, Request, Response } from "express";
 import { supabaseAdmin } from "../config/supabase";
+import type { UserRole } from "../types/database";
 
-export type UserRole = "super_admin" | "admin_refugio" | "representante" | "adoptante";
+export type { UserRole };
 
 export interface AuthenticatedUser {
   id: string;
@@ -72,3 +73,4 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
     next(err);
   }
 }
+

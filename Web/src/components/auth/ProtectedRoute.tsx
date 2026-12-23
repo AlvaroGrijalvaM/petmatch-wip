@@ -1,67 +1,64 @@
-import React from "react";
+import type { ReactNode } from "react";
 import { Navigate, useLocation } from "react-router-dom";
-import { useAuth, type UserRole } from "@/context/AuthContext";
+import { useAuthStore } from "@/store/useAuthStore";
+import type { RolUsuario } from "@/types/database";
 
 interface ProtectedRouteProps {
-  children: React.ReactNode;
-  allowedRoles?: UserRole[];
-  requireActiveShelter?: boolean;
+  children: ReactNode;
+  allowedRoles?: RolUsuario[];
+  requireConfirmedEmail?: boolean;
 }
 
-export function ProtectedRoute({
+export default function ProtectedRoute({
   children,
   allowedRoles,
-  requireActiveShelter = false,
+  requireConfirmedEmail = true,
 }: ProtectedRouteProps) {
-  const { session, profile, shelter, loading } = useAuth();
   const location = useLocation();
+  const { user, isLoading, isInitialized } = useAuthStore();
 
-  if (loading) {
+  // Esperar a que se verifique la sesión inicial
+  if (isLoading || !isInitialized) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-background text-ink">
-        <div className="flex flex-col items-center gap-4">
+      <div className="flex min-h-screen items-center justify-center bg-linear-to-br from-cards to-cards-2">
+        <div className="flex flex-col items-center gap-4 text-center">
           <div className="size-10 animate-spin rounded-full border-4 border-ink/20 border-t-ink" />
-          <p className="font-heading font-bold text-ink/70">Cargando PetMatch...</p>
+          <p className="text-sm font-bold text-ink/70">Verificando sesión...</p>
         </div>
       </div>
     );
   }
 
-  if (!session) {
-    const isSuperAdminRoute = location.pathname.startsWith("/admin");
-    const loginUrl = isSuperAdminRoute ? "/acceso-interno" : "/login";
-    return <Navigate to={loginUrl} state={{ from: location }} replace />;
+  // Si no hay sesión iniciada
+  if (!user) {
+    const isInternalAdminRoute = location.pathname.startsWith("/admin");
+    const redirectPath = isInternalAdminRoute ? "/acceso-interno" : "/login";
+    return <Navigate to={redirectPath} state={{ from: location }} replace />;
   }
 
-  if (!profile) {
-    return (
-      <div className="flex min-h-screen items-center justify-center bg-background text-ink">
-        <div className="flex flex-col items-center gap-4">
-          <div className="size-10 animate-spin rounded-full border-4 border-ink/20 border-t-ink" />
-          <p className="font-heading font-bold text-ink/70">Verificando permisos...</p>
-        </div>
-      </div>
-    );
+  // Si se requiere correo confirmado y aún no lo está (RN-08)
+  if (requireConfirmedEmail && !user.emailConfirmed) {
+    return <Navigate to="/confirmar-correo?estado=pendiente" replace />;
   }
 
-  if (allowedRoles && !allowedRoles.includes(profile.rol)) {
-    if (profile.rol === "super_admin") {
+  // Si el usuario es adoptante (RN-03: adoptantes no operan en panel web)
+  if (user.rol === "adoptante") {
+    return <Navigate to="/login" replace />;
+  }
+
+  // Si se especificaron roles permitidos y el rol del usuario no coincide
+  if (allowedRoles && !allowedRoles.includes(user.rol)) {
+    if (user.rol === "super_admin") {
       return <Navigate to="/admin/inicio" replace />;
     }
-    if (profile.rol === "admin_refugio") {
+    if (user.rol === "admin_refugio") {
       return <Navigate to="/refugio/inicio" replace />;
     }
-    if (profile.rol === "representante") {
+    if (user.rol === "representante") {
       return <Navigate to="/mi-solicitud" replace />;
     }
     return <Navigate to="/" replace />;
   }
 
-  // Si requiere refugio activo pero no tiene refugio o está pendiente/rechazado/suspendido
-  if (requireActiveShelter && (!shelter || shelter.estado !== "activo")) {
-    return <Navigate to="/mi-solicitud" replace />;
-  }
-
   return <>{children}</>;
 }
-

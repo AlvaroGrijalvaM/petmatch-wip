@@ -1,94 +1,75 @@
-import { useEffect, useState } from "react";
+import { useMemo, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import SuperAdminLayout from "@/components/panel/SuperAdminLayout";
 import { SelectField } from "@/components/panel/FormControls";
-import { supabase } from "@/lib/supabase";
 import {
-  INTERVIEW_RATING_LABEL,
-  INTERVIEW_STATUS_LABEL,
-  INTERVIEW_TYPE_LABEL,
-  mapEnumLabel,
-} from "@/lib/mappers";
-import type { InterviewRating, InterviewStatus, InterviewType } from "@/lib/types";
+  fetchSuperAdminInterviews,
+  type SuperAdminInterviewRow,
+} from "@/services/superadmin.service";
+import type { EstadoEntrevista, TipoEntrevista, ValoracionEntrevista } from "@/types/database";
 
-type KindFilter = "todas" | InterviewType;
-type StatusFilter = "todas" | InterviewStatus;
+type KindFilter = "todas" | TipoEntrevista;
+type StatusFilter = "todas" | "programada" | "realizada" | "no_asistio" | "cancelada";
 
 const KIND_FILTERS: { key: KindFilter; label: string }[] = [
   { key: "todas", label: "Todas" },
-  { key: "adopcion", label: INTERVIEW_TYPE_LABEL.adopcion },
-  { key: "hito", label: INTERVIEW_TYPE_LABEL.hito },
+  { key: "adopcion", label: "Antes de adoptar" },
+  { key: "hito", label: "Seguimiento" },
 ];
 
 const STATUS_FILTERS: { key: StatusFilter; label: string }[] = [
   { key: "todas", label: "Todos los estados" },
   { key: "programada", label: "Programadas" },
-  { key: "confirmada", label: "Confirmadas" },
   { key: "realizada", label: "Realizadas" },
   { key: "no_asistio", label: "No asistió" },
   { key: "cancelada", label: "Canceladas" },
 ];
 
-const STATUS_BADGE: Record<InterviewStatus, string> = {
+const KIND_LABEL: Record<TipoEntrevista, string> = {
+  adopcion: "Antes de adoptar",
+  hito: "Seguimiento",
+};
+
+const STATUS_LABEL: Record<EstadoEntrevista, string> = {
+  programada: "Programada",
+  confirmada: "Confirmada",
+  realizada: "Realizada",
+  no_asistio: "No asistió",
+  cancelada: "Cancelada",
+};
+
+const STATUS_BADGE: Record<EstadoEntrevista, string> = {
   programada: "bg-accent",
-  confirmada: "bg-accent-warm",
+  confirmada: "bg-accent",
   realizada: "bg-ink text-background",
-  no_asistio: "bg-amber-100 text-amber-900",
+  no_asistio: "bg-ink/80 text-background",
   cancelada: "bg-white/60 text-ink/70",
+};
+
+const VALORACION_LABEL: Record<ValoracionEntrevista, string> = {
+  favorable: "Favorable",
+  no_favorable: "No favorable",
 };
 
 const dayFormat = new Intl.DateTimeFormat("es-MX", { weekday: "long", day: "numeric", month: "long" });
 const timeFormat = new Intl.DateTimeFormat("es-MX", { hour: "numeric", minute: "2-digit", hour12: true });
 
-interface InterviewRow {
-  id: string;
-  tipo: InterviewType;
-  solicitud_id: string;
-  hito_id: string | null;
-  refugio_id: string;
-  adoptante_id: string;
-  direccion_domicilio: string;
-  fecha_hora: string;
-  estado: InterviewStatus;
-  valoracion: InterviewRating | null;
-  observaciones: string | null;
-  notas_refugio: string | null;
-  motivo_cancelacion: string | null;
-  solicitud_cambio_fecha: boolean;
-  fecha_propuesta_adoptante: string | null;
-  comentario_cambio_fecha: string | null;
-  refugio: { nombre: string } | { nombre: string }[] | null;
-  adoptante: { nombre: string } | { nombre: string }[] | null;
-  solicitud:
-    | { mascota: { nombre: string } | { nombre: string }[] | null }
-    | { mascota: { nombre: string } | { nombre: string }[] | null }[]
-    | null;
-  hito: { dias: number } | { dias: number }[] | null;
+function formatDay(iso: string): string {
+  return dayFormat.format(new Date(iso));
 }
 
-function unwrap<T>(rel: T | T[] | null | undefined): T | null {
-  if (!rel) return null;
-  return Array.isArray(rel) ? (rel[0] ?? null) : rel;
+function formatTime(iso: string): string {
+  return timeFormat.format(new Date(iso));
 }
 
-function getPetName(row: InterviewRow): string {
-  const sol = unwrap(row.solicitud);
-  const pet = unwrap(sol?.mascota);
-  return pet?.nombre || "Mascota";
+function interviewTitle(i: SuperAdminInterviewRow): string {
+  return i.tipo === "hito" && i.milestoneDays
+    ? `Entrevista del hito de ${i.milestoneDays} días`
+    : "Entrevista a domicilio";
 }
 
-function interviewTitle(row: InterviewRow): string {
-  const hito = unwrap(row.hito);
-  if (row.tipo === "hito" && hito?.dias) {
-    return `Entrevista del hito de ${hito.dias} días`;
-  }
-  return "Entrevista a domicilio";
-}
-
-function needsResult(row: Pick<InterviewRow, "estado" | "fecha_hora">, now: Date): boolean {
-  return (
-    (row.estado === "programada" || row.estado === "confirmada") &&
-    new Date(row.fecha_hora).getTime() < now.getTime()
-  );
+function needsResult(i: SuperAdminInterviewRow, now: Date): boolean {
+  return (i.estado === "programada" || i.estado === "confirmada") && new Date(i.fecha_hora).getTime() < now.getTime();
 }
 
 function Chip({ active, onClick, children }: { active: boolean; onClick: () => void; children: string }) {
@@ -97,7 +78,7 @@ function Chip({ active, onClick, children }: { active: boolean; onClick: () => v
       type="button"
       aria-pressed={active}
       onClick={onClick}
-      className={`cursor-pointer rounded-full px-4 py-2 text-sm font-extrabold transition-colors ${
+      className={`rounded-full px-4 py-2 text-sm font-extrabold transition-colors ${
         active ? "bg-ink text-background" : "bg-white/60 hover:bg-white"
       }`}
     >
@@ -106,23 +87,14 @@ function Chip({ active, onClick, children }: { active: boolean; onClick: () => v
   );
 }
 
-/* Texto que se abre debajo de cada entrevista: mensaje, observaciones o motivo de cancelación. */
-function InterviewDetails({ interview }: { interview: InterviewRow }) {
+/* Texto que se abre debajo de cada entrevista: domicilio, valoración, observaciones o motivos. */
+function InterviewDetails({ interview }: { interview: SuperAdminInterviewRow }) {
   const rows = [
     { label: "Domicilio", value: interview.direccion_domicilio },
-    { label: "Mensaje al adoptante", value: interview.notas_refugio },
-    {
-      label: "Valoración",
-      value: interview.valoracion ? mapEnumLabel(INTERVIEW_RATING_LABEL, interview.valoracion) : null,
-    },
-    { label: "Observaciones del refugio", value: interview.observaciones },
+    { label: "Valoración", value: interview.valoracion ? VALORACION_LABEL[interview.valoracion] : null },
+    { label: "Observaciones del refugio", value: interview.notes },
+    { label: "Motivo de reagendado", value: interview.motivo_reagendado },
     { label: "Motivo de la cancelación", value: interview.motivo_cancelacion },
-    {
-      label: "Cambio de fecha solicitado",
-      value: interview.solicitud_cambio_fecha
-        ? `${interview.fecha_propuesta_adoptante ? dayFormat.format(new Date(interview.fecha_propuesta_adoptante)) + " · " : ""}${interview.comentario_cambio_fecha ?? ""}`
-        : null,
-    },
   ].filter((r): r is { label: string; value: string } => Boolean(r.value));
 
   return (
@@ -139,66 +111,48 @@ function InterviewDetails({ interview }: { interview: InterviewRow }) {
 
 export default function InterviewsPage() {
   // Solo lectura: el Super Admin supervisa las entrevistas de todos los refugios, no las agenda.
-  const [all, setAll] = useState<InterviewRow[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
   const [shelter, setShelter] = useState("");
   const [kind, setKind] = useState<KindFilter>("todas");
   const [status, setStatus] = useState<StatusFilter>("todas");
   const now = new Date();
 
-  useEffect(() => {
-    let active = true;
+  const {
+    data: all = [],
+    isLoading,
+    isError,
+    error,
+    refetch,
+  } = useQuery({
+    queryKey: ["superadmin", "interviews"],
+    queryFn: fetchSuperAdminInterviews,
+  });
 
-    async function loadInterviews() {
-      setLoading(true);
-      setError(null);
-      try {
-        const { data, error: fetchError } = await supabase
-          .from("entrevistas")
-          .select(
-            "id, tipo, solicitud_id, hito_id, refugio_id, adoptante_id, direccion_domicilio, fecha_hora, estado, valoracion, observaciones, notas_refugio, motivo_cancelacion, solicitud_cambio_fecha, fecha_propuesta_adoptante, comentario_cambio_fecha, refugio:refugios(nombre), adoptante:perfiles!adoptante_id(nombre), solicitud:solicitudes_adopcion(mascota:mascotas(nombre)), hito:hitos(dias)",
-          )
-          .order("fecha_hora", { ascending: false });
-
-        if (!active) return;
-        if (fetchError) throw fetchError;
-        setAll((data ?? []) as InterviewRow[]);
-      } catch (err) {
-        if (!active) return;
-        setError(err instanceof Error ? err.message : "No pudimos cargar las entrevistas.");
-      } finally {
-        if (active) setLoading(false);
-      }
-    }
-
-    void loadInterviews();
-    return () => {
-      active = false;
-    };
-  }, []);
-
-  const shelterNames = Array.from(
-    new Set(all.map((i) => unwrap(i.refugio)?.nombre || "Refugio")),
-  ).sort((a, b) => a.localeCompare(b, "es"));
-
-  const scope = all.filter(
-    (i) =>
-      (shelter === "" || (unwrap(i.refugio)?.nombre || "Refugio") === shelter) &&
-      (kind === "todas" || i.tipo === kind),
+  const shelterNames = useMemo(
+    () => Array.from(new Set(all.map((i) => i.shelterName))).sort((a, b) => a.localeCompare(b, "es")),
+    [all]
   );
-  const visible = scope.filter((i) => status === "todas" || i.estado === status);
+
+  const scope = useMemo(
+    () => all.filter((i) => (shelter === "" || i.shelterName === shelter) && (kind === "todas" || i.tipo === kind)),
+    [all, shelter, kind]
+  );
+
+  const visible = useMemo(
+    () =>
+      scope
+        .filter((i) => {
+          if (status === "todas") return true;
+          if (status === "programada") return i.estado === "programada" || i.estado === "confirmada";
+          return i.estado === status;
+        })
+        .sort((a, b) => new Date(b.fecha_hora).getTime() - new Date(a.fecha_hora).getTime()),
+    [scope, status]
+  );
 
   const totals: { label: string; value: number }[] = [
-    {
-      label: "Programadas / Confirmadas",
-      value: scope.filter((i) => i.estado === "programada" || i.estado === "confirmada").length,
-    },
+    { label: "Programadas / Confirmadas", value: scope.filter((i) => i.estado === "programada" || i.estado === "confirmada").length },
     { label: "Realizadas", value: scope.filter((i) => i.estado === "realizada").length },
-    {
-      label: "Canceladas / No asistió",
-      value: scope.filter((i) => i.estado === "cancelada" || i.estado === "no_asistio").length,
-    },
+    { label: "No asistió / Canceladas", value: scope.filter((i) => i.estado === "cancelada" || i.estado === "no_asistio").length },
   ];
 
   return (
@@ -221,7 +175,7 @@ export default function InterviewsPage() {
       <ul aria-label="Totales" className="mt-8 grid gap-3 sm:grid-cols-3">
         {totals.map((t) => (
           <li key={t.label} className="rounded-2xl bg-white/70 p-5 shadow-soft backdrop-blur">
-            <p className="font-heading text-4xl font-bold">{loading ? "—" : t.value}</p>
+            <p className="font-heading text-4xl font-bold">{t.value}</p>
             <p className="mt-1 text-sm font-extrabold text-ink/70">{t.label}</p>
           </li>
         ))}
@@ -253,26 +207,32 @@ export default function InterviewsPage() {
         ))}
       </div>
 
-      {error && (
-        <p role="alert" className="mt-4 rounded-2xl bg-ink px-5 py-3 text-sm font-bold text-background">
-          {error}
-        </p>
-      )}
-
       <p role="status" className="mt-4 text-sm font-bold text-ink/70">
-        {loading
-          ? "Cargando entrevistas..."
-          : visible.length === 1
-            ? "1 entrevista"
-            : `${visible.length} entrevistas`}
+        {visible.length === 1 ? "1 entrevista" : `${visible.length} entrevistas`}
       </p>
 
       <section
         aria-label="Lista de entrevistas"
         className="anim-fade-up mt-3 rounded-[2rem] bg-white/70 p-4 shadow-soft backdrop-blur sm:p-6"
       >
-        {loading ? (
-          <p className="px-4 py-12 text-center font-semibold text-ink/70">Cargando entrevistas...</p>
+        {isLoading ? (
+          <div className="flex flex-col items-center gap-3 px-4 py-14 text-center">
+            <div className="size-10 animate-spin rounded-full border-4 border-ink/20 border-t-ink" />
+            <p className="text-sm font-bold text-ink/70">Cargando entrevistas...</p>
+          </div>
+        ) : isError ? (
+          <div role="alert" className="px-4 py-12 text-center">
+            <p className="font-bold text-ink">
+              ⚠ {error instanceof Error ? error.message : "No se pudieron cargar las entrevistas."}
+            </p>
+            <button
+              type="button"
+              onClick={() => void refetch()}
+              className="mt-4 rounded-full border-2 border-ink/80 px-5 py-2.5 text-sm font-extrabold transition hover:bg-white"
+            >
+              Reintentar
+            </button>
+          </div>
         ) : visible.length === 0 ? (
           <p className="px-4 py-12 text-center font-semibold text-ink/70">
             No hay entrevistas con estos filtros.
@@ -291,87 +251,67 @@ export default function InterviewsPage() {
                 </tr>
               </thead>
               <tbody>
-                {visible.map((i) => {
-                  const shelterName = unwrap(i.refugio)?.nombre || "Refugio";
-                  const adopterName = unwrap(i.adoptante)?.nombre || "Adoptante";
-                  const petName = getPetName(i);
-                  const dt = new Date(i.fecha_hora);
-                  const statusLabel = needsResult(i, now)
-                    ? "Sin resultado"
-                    : mapEnumLabel(INTERVIEW_STATUS_LABEL, i.estado);
-
-                  return (
-                    <tr key={i.id} className="border-t border-ink/10 align-top">
-                      <td className="px-4 py-4 text-sm font-semibold">
-                        <span className="inline-block first-letter:uppercase">{dayFormat.format(dt)}</span>
-                        <br />
-                        <span className="text-ink/70">{timeFormat.format(dt)}</span>
-                      </td>
-                      <td className="px-4 py-4 font-heading text-base font-bold">{shelterName}</td>
-                      <td className="px-4 py-4 text-sm">
-                        <span className="font-extrabold">{adopterName}</span>
-                        <br />
-                        <span className="text-ink/70">{petName}</span>
-                      </td>
-                      <td className="px-4 py-4 text-sm font-semibold">
-                        {interviewTitle(i)}
-                        <br />
-                        <span className="text-ink/60">{mapEnumLabel(INTERVIEW_TYPE_LABEL, i.tipo)}</span>
-                      </td>
-                      <td className="px-4 py-4">
-                        <span className={`inline-flex rounded-full px-3 py-1 text-sm font-extrabold ${STATUS_BADGE[i.estado]}`}>
-                          {statusLabel}
-                        </span>
-                        <details className="mt-3">
-                          <summary className="cursor-pointer text-sm font-extrabold underline-offset-4 hover:underline">
-                            Ver detalle<span className="sr-only"> de la entrevista con {adopterName}</span>
-                          </summary>
-                          <div className="mt-3 w-72">
-                            <InterviewDetails interview={i} />
-                          </div>
-                        </details>
-                      </td>
-                    </tr>
-                  );
-                })}
+                {visible.map((i) => (
+                  <tr key={i.id} className="border-t border-ink/10 align-top">
+                    <td className="px-4 py-4 text-sm font-semibold">
+                      <span className="inline-block first-letter:uppercase">{formatDay(i.fecha_hora)}</span>
+                      <br />
+                      <span className="text-ink/70">{formatTime(i.fecha_hora)}</span>
+                    </td>
+                    <td className="px-4 py-4 font-heading text-base font-bold">{i.shelterName}</td>
+                    <td className="px-4 py-4 text-sm">
+                      <span className="font-extrabold">{i.adopterName}</span>
+                      <br />
+                      <span className="text-ink/70">{i.petName ?? "Sin mascota"}</span>
+                    </td>
+                    <td className="px-4 py-4 text-sm font-semibold">
+                      {interviewTitle(i)}
+                      <br />
+                      <span className="text-ink/60">{KIND_LABEL[i.tipo]}</span>
+                    </td>
+                    <td className="px-4 py-4">
+                      <span className={`inline-flex rounded-full px-3 py-1 text-sm font-extrabold ${STATUS_BADGE[i.estado]}`}>
+                        {needsResult(i, now) ? "Sin resultado" : STATUS_LABEL[i.estado]}
+                      </span>
+                      <details className="mt-3">
+                        <summary className="cursor-pointer text-sm font-extrabold underline-offset-4 hover:underline">
+                          Ver detalle<span className="sr-only"> de la entrevista con {i.adopterName}</span>
+                        </summary>
+                        <div className="mt-3 w-72">
+                          <InterviewDetails interview={i} />
+                        </div>
+                      </details>
+                    </td>
+                  </tr>
+                ))}
               </tbody>
             </table>
 
             <ul className="space-y-3 md:hidden">
-              {visible.map((i) => {
-                const shelterName = unwrap(i.refugio)?.nombre || "Refugio";
-                const adopterName = unwrap(i.adoptante)?.nombre || "Adoptante";
-                const petName = getPetName(i);
-                const dt = new Date(i.fecha_hora);
-                const statusLabel = needsResult(i, now)
-                  ? "Sin resultado"
-                  : mapEnumLabel(INTERVIEW_STATUS_LABEL, i.estado);
-
-                return (
-                  <li key={i.id} className="rounded-2xl bg-white p-5">
-                    <div className="flex items-start justify-between gap-3">
-                      <p className="font-heading text-lg font-bold">{shelterName}</p>
-                      <span className={`shrink-0 rounded-full px-3 py-1 text-xs font-extrabold ${STATUS_BADGE[i.estado]}`}>
-                        {statusLabel}
-                      </span>
+              {visible.map((i) => (
+                <li key={i.id} className="rounded-2xl bg-white p-5">
+                  <div className="flex items-start justify-between gap-3">
+                    <p className="font-heading text-lg font-bold">{i.shelterName}</p>
+                    <span className={`shrink-0 rounded-full px-3 py-1 text-xs font-extrabold ${STATUS_BADGE[i.estado]}`}>
+                      {needsResult(i, now) ? "Sin resultado" : STATUS_LABEL[i.estado]}
+                    </span>
+                  </div>
+                  <p className="mt-1 text-sm font-semibold text-ink/75">
+                    {i.adopterName} · {i.petName ?? "Sin mascota"}
+                  </p>
+                  <p className="mt-0.5 text-sm text-ink/60">
+                    {interviewTitle(i)} · {formatDay(i.fecha_hora)}, {formatTime(i.fecha_hora)}
+                  </p>
+                  <details className="mt-3 border-t border-ink/10 pt-3">
+                    <summary className="cursor-pointer text-sm font-extrabold underline-offset-4 hover:underline">
+                      Ver detalle<span className="sr-only"> de la entrevista con {i.adopterName}</span>
+                    </summary>
+                    <div className="mt-3">
+                      <InterviewDetails interview={i} />
                     </div>
-                    <p className="mt-1 text-sm font-semibold text-ink/75">
-                      {adopterName} · {petName}
-                    </p>
-                    <p className="mt-0.5 text-sm text-ink/60">
-                      {interviewTitle(i)} · {dayFormat.format(dt)}, {timeFormat.format(dt)}
-                    </p>
-                    <details className="mt-3 border-t border-ink/10 pt-3">
-                      <summary className="cursor-pointer text-sm font-extrabold underline-offset-4 hover:underline">
-                        Ver detalle<span className="sr-only"> de la entrevista con {adopterName}</span>
-                      </summary>
-                      <div className="mt-3">
-                        <InterviewDetails interview={i} />
-                      </div>
-                    </details>
-                  </li>
-                );
-              })}
+                  </details>
+                </li>
+              ))}
             </ul>
           </>
         )}

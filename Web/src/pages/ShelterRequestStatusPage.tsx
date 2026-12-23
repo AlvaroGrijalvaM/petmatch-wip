@@ -1,24 +1,32 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
-import { Link } from "react-router-dom";
+import { useNavigate } from "react-router-dom";
 import PanelHeader from "@/components/panel/PanelHeader";
-import { primaryButtonClass } from "@/components/auth/styles";
-import ResubmitShelterInfoForm from "@/components/registro/ResubmitShelterInfoForm";
-import { useAuth, type ShelterStatus } from "@/context/AuthContext";
-import { supabase } from "@/lib/supabase";
-import { apiRequest } from "@/lib/api";
-import { DOCUMENT_TYPE_LABEL, mapEnumLabel } from "@/lib/mappers";
-import type { ShelterDocumentRecord } from "@/lib/types";
+import { primaryButtonClass, secondaryButtonClass } from "@/components/auth/styles";
+import { TextAreaField, TextField } from "@/components/auth/TextField";
+import { ApiError, apiClient } from "@/lib/apiClient";
+import { supabase } from "@/lib/supabaseClient";
+import { useAuthStore } from "@/store/useAuthStore";
+import type { EstadoRefugio } from "@/types/database";
 
-const dateFormat = new Intl.DateTimeFormat("es-MX", {
-  day: "numeric",
-  month: "long",
-  year: "numeric",
-});
+interface ShelterRequestRecord {
+  id: string;
+  nombre: string;
+  nombre_responsable: string;
+  correo: string;
+  telefono: string;
+  ciudad: string;
+  direccion: string;
+  descripcion: string;
+  estado: EstadoRefugio;
+  motivo_estado: string | null;
+  enviada_en: string | null;
+  creado_en: string;
+}
 
 /* Estados del refugio (RN-01). */
 type StatusKey = "correo" | "pendiente" | "informacion" | "rechazado" | "activo" | "suspendido";
 
-function mapShelterStatus(estado?: ShelterStatus): StatusKey {
+function mapEstadoToStatusKey(estado: EstadoRefugio): StatusKey {
   switch (estado) {
     case "correo_por_confirmar":
       return "correo";
@@ -32,8 +40,19 @@ function mapShelterStatus(estado?: ShelterStatus): StatusKey {
       return "activo";
     case "suspendido":
       return "suspendido";
-    default:
-      return "pendiente";
+  }
+}
+
+function formatDate(iso: string | null | undefined): string {
+  if (!iso) return "Pendiente de envío";
+  try {
+    return new Intl.DateTimeFormat("es-MX", {
+      day: "numeric",
+      month: "long",
+      year: "numeric",
+    }).format(new Date(iso));
+  } catch {
+    return iso;
   }
 }
 
@@ -217,9 +236,8 @@ function Description({ status, email }: { status: StatusKey; email: string }) {
     case "correo":
       return (
         <p>
-          Te enviamos un enlace a <strong className="break-all">{email}</strong>. Es de un solo
-          uso y vence en 1 hora. Mientras no lo confirmes, tu solicitud no llega al equipo de
-          PetMatch.
+          Te enviamos un enlace a <strong className="break-all">{email}</strong>. Es de un solo uso
+          y vence en 1 hora. Mientras no lo confirmes, tu solicitud no llega al equipo de PetMatch.
         </p>
       );
     case "pendiente":
@@ -261,243 +279,379 @@ function Description({ status, email }: { status: StatusKey; email: string }) {
 }
 
 export default function ShelterRequestStatusPage() {
-  const { shelter, user, profile, refreshProfile } = useAuth();
-  const [busy, setBusy] = useState(false);
-  const [notice, setNotice] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
-  const [editingInfo, setEditingInfo] = useState(false);
-  const [documents, setDocuments] = useState<ShelterDocumentRecord[]>([]);
-  const [loadingDocs, setLoadingDocs] = useState(false);
+  const navigate = useNavigate();
+  const { user, refreshContext } = useAuthStore();
+  const [shelter, setShelter] = useState<ShelterRequestRecord | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [actionMsg, setActionMsg] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [actionLoading, setActionLoading] = useState(false);
 
-  const loadDocuments = useCallback(async (refugioId: string) => {
-    setLoadingDocs(true);
+  const [editingInfo, setEditingInfo] = useState(false);
+  const [formValues, setFormValues] = useState({
+    nombre: "",
+    ciudad: "",
+    direccion: "",
+    telefono: "",
+    descripcion: "",
+  });
+
+  const loadShelter = useCallback(async () => {
+    if (!user) return;
+    setLoading(true);
+    setLoadError(null);
     try {
       const { data, error } = await supabase
-        .from("documentos_refugio")
-        .select("*")
-        .eq("refugio_id", refugioId)
-        .order("subido_en", { ascending: true });
-      if (!error && data) {
-        setDocuments(data as ShelterDocumentRecord[]);
+        .from("refugios")
+        .select(
+          "id, nombre, nombre_responsable, correo, telefono, ciudad, direccion, descripcion, estado, motivo_estado, enviada_en, creado_en"
+        )
+        .eq("responsable_id", user.id)
+        .maybeSingle();
+
+      if (error) {
+        setLoadError("No pudimos cargar los datos de tu solicitud.");
+        return;
       }
+
+      if (data) {
+        const record = data as ShelterRequestRecord;
+        setShelter(record);
+        setFormValues({
+          nombre: record.nombre,
+          ciudad: record.ciudad,
+          direccion: record.direccion,
+          telefono: record.telefono,
+          descripcion: record.descripcion,
+        });
+      }
+    } catch {
+      setLoadError("Ocurrió un error al consultar el estado de tu solicitud.");
     } finally {
-      setLoadingDocs(false);
+      setLoading(false);
     }
-  }, []);
+  }, [user]);
 
   useEffect(() => {
-    if (shelter?.id) {
-      void loadDocuments(shelter.id);
-    } else {
-      setDocuments([]);
-    }
-  }, [shelter?.id, loadDocuments]);
-
-  async function openDocument(doc: ShelterDocumentRecord) {
-    const { data, error } = await supabase.storage
-      .from("refugio-documentos")
-      .createSignedUrl(doc.storage_path, 300);
-    if (error || !data?.signedUrl) {
-      setNotice({ kind: "error", text: "No se pudo abrir el archivo en este momento." });
-      return;
-    }
-    window.open(data.signedUrl, "_blank", "noopener,noreferrer");
-  }
-
-  if (!shelter) {
-    return (
-      <div className="min-h-screen overflow-x-hidden bg-linear-to-br from-cards to-cards-2 text-ink">
-        <PanelHeader />
-        <main className="mx-auto max-w-3xl px-6 pb-20 pt-10 text-center sm:px-10">
-          <div className="rounded-[2rem] bg-white/70 p-10 shadow-soft">
-            <h1 className="font-heading text-3xl font-bold">No encontramos tu refugio</h1>
-            <p className="mt-3 text-ink/70">Aún no hay una solicitud de refugio asociada a esta cuenta.</p>
-            <Link to="/registro-refugio" className={`${primaryButtonClass} mt-6 inline-flex max-w-xs`}>
-              Registrar refugio
-            </Link>
-          </div>
-        </main>
-      </div>
-    );
-  }
-
-  const status = mapShelterStatus(shelter.estado);
-  const config = STATUSES[status];
-  const email = user?.email || shelter.correo;
-  const sentDateRaw = shelter.enviada_en || shelter.creado_en;
-  const sentOn = sentDateRaw ? dateFormat.format(new Date(sentDateRaw)) : "—";
+    void loadShelter();
+  }, [loadShelter]);
 
   async function handleResendEmail() {
-    setBusy(true);
-    setNotice(null);
+    if (!user?.email) return;
+    setActionError(null);
+    setActionMsg(null);
+    setActionLoading(true);
     try {
-      const { error } = await supabase.auth.resend({
+      await supabase.auth.resend({
         type: "signup",
-        email,
-        options: {
-          emailRedirectTo: `${window.location.origin}/confirmar-correo`,
-        },
+        email: user.email,
+        options: { emailRedirectTo: `${window.location.origin}/confirmar-correo` },
       });
-      if (error) throw error;
-      setNotice({ kind: "ok", text: `Enviamos un nuevo enlace de confirmación a ${email}.` });
-    } catch (err) {
-      setNotice({ kind: "error", text: err instanceof Error ? err.message : "No se pudo reenviar el correo." });
+      setActionMsg("Si tu cuenta sigue pendiente de confirmar, te enviamos un nuevo enlace.");
+    } catch {
+      setActionError("No pudimos reenviar el correo en este momento.");
     } finally {
-      setBusy(false);
+      setActionLoading(false);
     }
   }
 
-  async function handleSubmitToReview() {
-    setBusy(true);
-    setNotice(null);
+  async function handleSubmitForReview() {
+    setActionError(null);
+    setActionMsg(null);
+    setActionLoading(true);
     try {
-      await apiRequest("/auth/submit-shelter-request", { method: "POST" });
-      await refreshProfile();
-      setNotice({ kind: "ok", text: "Tu solicitud fue enviada a revisión." });
+      await apiClient.post("/auth/submit-shelter-request");
+      await refreshContext();
+      await loadShelter();
+      setActionMsg("Tu solicitud fue enviada a revisión correctamente.");
     } catch (err) {
-      setNotice({ kind: "error", text: err instanceof Error ? err.message : "No se pudo enviar la solicitud." });
+      setActionError(
+        err instanceof ApiError
+          ? err.message
+          : "No se pudo enviar la solicitud a revisión. Inténtalo de nuevo."
+      );
     } finally {
-      setBusy(false);
+      setActionLoading(false);
     }
   }
+
+  async function handleSaveAndResubmit() {
+    if (!shelter) return;
+    setActionError(null);
+    setActionMsg(null);
+    setActionLoading(true);
+    try {
+      const { error: updErr } = await supabase
+        .from("refugios")
+        .update({
+          nombre: formValues.nombre.trim(),
+          ciudad: formValues.ciudad.trim(),
+          direccion: formValues.direccion.trim(),
+          telefono: formValues.telefono.trim(),
+          descripcion: formValues.descripcion.trim(),
+        })
+        .eq("id", shelter.id);
+
+      if (updErr) {
+        setActionError("No pudimos guardar los cambios de tu refugio.");
+        return;
+      }
+
+      await apiClient.post("/auth/submit-shelter-request");
+      await refreshContext();
+      await loadShelter();
+      setEditingInfo(false);
+      setActionMsg("Tus cambios fueron enviados y tu solicitud volvió a revisión.");
+    } catch (err) {
+      setActionError(
+        err instanceof ApiError
+          ? err.message
+          : "No pudimos reenviar tu solicitud. Verifica los campos e inténtalo de nuevo."
+      );
+    } finally {
+      setActionLoading(false);
+    }
+  }
+
+  const status: StatusKey = shelter ? mapEstadoToStatusKey(shelter.estado) : "pendiente";
+  const config = STATUSES[status];
+  const reasonText = shelter?.motivo_estado ?? undefined;
 
   return (
     <div className="min-h-screen overflow-x-hidden bg-linear-to-br from-cards to-cards-2 text-ink">
-      <PanelHeader userLabel={`${profile?.rol === "admin_refugio" ? "Admin de Refugio" : "Representante"} · ${shelter.nombre_responsable}`} />
+      <PanelHeader />
 
       <main className="mx-auto max-w-3xl px-6 pb-20 pt-4 sm:px-10">
-        <p className="anim-fade-up eyebrow text-ink/70" style={{ animationDelay: "100ms" }}>Mi solicitud</p>
-        <h1 style={{ animationDelay: "180ms" }} className="anim-fade-up mt-3 font-heading text-4xl font-bold tracking-tight sm:text-5xl">
+        <p className="anim-fade-up eyebrow text-ink/70" style={{ animationDelay: "100ms" }}>
+          Mi solicitud
+        </p>
+        <h1
+          style={{ animationDelay: "180ms" }}
+          className="anim-fade-up mt-3 font-heading text-4xl font-bold tracking-tight sm:text-5xl"
+        >
           Estado de tu solicitud
         </h1>
-        <p style={{ animationDelay: "260ms" }} className="anim-fade-up mt-3 text-base leading-7 text-ink/70">
-          Registro del refugio <strong>{shelter.nombre}</strong>
-        </p>
-
-        {notice && (
-          <p role={notice.kind === "error" ? "alert" : "status"} className={`mt-6 rounded-2xl px-5 py-3 text-sm font-bold ${notice.kind === "error" ? "bg-ink text-background" : "bg-accent text-ink"}`}>
-            {notice.text}
+        {shelter && (
+          <p
+            style={{ animationDelay: "260ms" }}
+            className="anim-fade-up mt-3 text-base leading-7 text-ink/70"
+          >
+            Registro del refugio <strong>{shelter.nombre}</strong>
           </p>
         )}
 
-        <section key={status} aria-live="polite" style={{ animationDelay: "340ms" }} className="anim-fade-up mt-8 rounded-[2rem] bg-white/70 p-6 shadow-soft backdrop-blur sm:p-10">
-          <span className={`inline-flex items-center gap-2 rounded-full px-4 py-2 text-sm font-extrabold ${config.badgeClass}`}>
-            {config.icon}
-            {config.label}
-          </span>
-
-          <h2 className="mt-5 font-heading text-3xl font-bold tracking-tight sm:text-4xl">{config.title}</h2>
-          <div className="mt-3 text-base leading-7 text-ink/75">
-            <Description status={status} email={email} />
+        {loading ? (
+          <div className="mt-8 flex flex-col items-center gap-4 rounded-[2rem] bg-white/70 p-12 text-center shadow-soft">
+            <div className="size-10 animate-spin rounded-full border-4 border-ink/20 border-t-ink" />
+            <p className="text-sm font-bold text-ink/70">Cargando estado de tu solicitud...</p>
           </div>
-
-          {shelter.motivo_estado && config.reasonTitle && (
-            <div className="mt-6 rounded-2xl border-2 border-ink/80 bg-white p-5">
-              <p className="text-sm font-extrabold">{config.reasonTitle}</p>
-              <p className="mt-2 leading-7">{shelter.motivo_estado}</p>
-              <p className="mt-3 text-xs text-ink/55">Mensaje del equipo de PetMatch</p>
-            </div>
-          )}
-
-          {status !== "suspendido" && <Stepper status={status} />}
-
-          <div className="mt-8 max-w-sm space-y-3">
-            {status === "correo" && (user?.email_confirmed_at ? (
-              <button type="button" disabled={busy} onClick={handleSubmitToReview} className={primaryButtonClass}>
-                {busy ? "Enviando..." : "Enviar solicitud a revisión"}
-              </button>
-            ) : (
-              <button type="button" disabled={busy} onClick={handleResendEmail} className={primaryButtonClass}>
-                {busy ? "Reenviando..." : "Reenviar correo de confirmación"}
-              </button>
-            ))}
-
-            {status === "informacion" && !editingInfo && (
-              <button type="button" onClick={() => setEditingInfo(true)} className={primaryButtonClass}>
-                Corregir y reenviar solicitud
-              </button>
-            )}
-
-            {status === "activo" && (
-              <Link to="/refugio/inicio" className={primaryButtonClass}>Ir al panel de mi refugio</Link>
-            )}
-          </div>
-
-          {status === "informacion" && editingInfo && (
-            <ResubmitShelterInfoForm
-              shelter={shelter}
-              documents={documents}
-              onCancel={() => setEditingInfo(false)}
-              onError={(msg) => setNotice({ kind: "error", text: msg })}
-              onSuccess={async () => {
-                await refreshProfile();
-                await loadDocuments(shelter.id);
-                setEditingInfo(false);
-                setNotice({ kind: "ok", text: "Correcciones enviadas. Tu solicitud volvió a revisión." });
-              }}
-            />
-          )}
-
-          {(status === "rechazado" || status === "suspendido") && (
-            <p className="mt-8 text-sm leading-6 text-ink/70">
-              ¿Tienes dudas? Escríbenos a{" "}
-              <a href="mailto:hola@petmatch.mx" className="font-extrabold text-ink underline underline-offset-4">hola@petmatch.mx</a>.
+        ) : loadError || !shelter ? (
+          <div className="mt-8 rounded-[2rem] bg-white/70 p-8 shadow-soft">
+            <p className="font-bold text-ink">
+              ⚠ {loadError || "No encontramos una solicitud de refugio asociada a esta cuenta."}
             </p>
-          )}
-        </section>
+            <button
+              type="button"
+              onClick={() => void loadShelter()}
+              className={`${secondaryButtonClass} mt-4 max-w-xs`}
+            >
+              Reintentar
+            </button>
+          </div>
+        ) : (
+          <>
+            <section
+              key={status}
+              aria-live="polite"
+              style={{ animationDelay: "340ms" }}
+              className="anim-fade-up mt-8 rounded-[2rem] bg-white/70 p-6 shadow-soft backdrop-blur sm:p-10"
+            >
+              <span
+                className={`inline-flex items-center gap-2 rounded-full px-4 py-2 text-sm font-extrabold ${config.badgeClass}`}
+              >
+                {config.icon}
+                {config.label}
+              </span>
 
-        <section aria-labelledby="datos-solicitud" style={{ animationDelay: "440ms" }} className="anim-fade-up mt-6 rounded-[2rem] bg-white/50 p-6 sm:p-8">
-          <h2 id="datos-solicitud" className="font-heading text-2xl font-bold">Datos de tu solicitud</h2>
-          <dl className="mt-5 grid gap-x-8 gap-y-4 sm:grid-cols-2">
-            {[
-              ["Refugio", shelter.nombre],
-              ["Ciudad", shelter.ciudad],
-              ["Dirección", shelter.direccion],
-              ["Teléfono", shelter.telefono],
-              ["Responsable", shelter.nombre_responsable],
-              ["Correo de acceso", email],
-              ["Fecha de envío", sentOn],
-            ].map(([term, value]) => (
-              <div key={term}>
-                <dt className="text-xs font-extrabold uppercase tracking-[0.12em] text-ink/60">{term}</dt>
-                <dd className="mt-1 break-words font-bold">{value}</dd>
+              <h2 className="mt-5 font-heading text-3xl font-bold tracking-tight sm:text-4xl">
+                {config.title}
+              </h2>
+              <div className="mt-3 text-base leading-7 text-ink/75">
+                <Description status={status} email={user?.email ?? shelter.correo} />
               </div>
-            ))}
-          </dl>
 
-          <div className="mt-6 border-t border-ink/15 pt-5">
-            <h3 className="text-xs font-extrabold uppercase tracking-[0.12em] text-ink/60">
-              Documentos y fotos enviados ({documents.length})
-            </h3>
-            {loadingDocs ? (
-              <p className="mt-2 text-sm text-ink/65">Cargando archivos...</p>
-            ) : documents.length === 0 ? (
-              <p className="mt-2 text-sm text-ink/65">No se encontraron documentos registrados.</p>
-            ) : (
-              <ul className="mt-3 grid gap-2 sm:grid-cols-2">
-                {documents.map((doc) => (
-                  <li
-                    key={doc.id}
-                    className="flex items-center justify-between gap-3 rounded-2xl bg-white/80 px-4 py-3 text-sm"
-                  >
-                    <div className="min-w-0">
-                      <p className="truncate font-bold">{doc.nombre_archivo}</p>
-                      <p className="text-xs text-ink/65">
-                        {mapEnumLabel(DOCUMENT_TYPE_LABEL, doc.tipo)}
-                      </p>
-                    </div>
+              {reasonText && (
+                <div className="mt-6 rounded-2xl border-2 border-ink/80 bg-white p-5">
+                  <p className="text-sm font-extrabold">{config.reasonTitle}</p>
+                  <p className="mt-2 leading-7">{reasonText}</p>
+                  <p className="mt-3 text-xs text-ink/55">Mensaje del equipo de PetMatch</p>
+                </div>
+              )}
+
+              {actionMsg && (
+                <p className="mt-6 rounded-2xl bg-cards px-5 py-3.5 text-sm font-bold text-ink">
+                  ✓ {actionMsg}
+                </p>
+              )}
+
+              {actionError && (
+                <p
+                  role="alert"
+                  className="mt-6 rounded-2xl border-2 border-ink/80 bg-white px-5 py-3.5 text-sm font-bold text-ink"
+                >
+                  ⚠ {actionError}
+                </p>
+              )}
+
+              {status !== "suspendido" && <Stepper status={status} />}
+
+              {status === "correo" && (
+                <div className="mt-8 flex flex-wrap gap-3">
+                  {user?.emailConfirmed ? (
                     <button
                       type="button"
-                      onClick={() => openDocument(doc)}
-                      className="shrink-0 rounded-full bg-ink/10 px-3 py-1.5 text-xs font-extrabold text-ink transition hover:bg-ink hover:text-background"
+                      disabled={actionLoading}
+                      onClick={() => void handleSubmitForReview()}
+                      className={`${primaryButtonClass} max-w-xs disabled:opacity-60`}
                     >
-                      Ver
+                      {actionLoading ? "Enviando..." : "Enviar solicitud a revisión"}
                     </button>
-                  </li>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={actionLoading}
+                      onClick={() => void handleResendEmail()}
+                      className={`${primaryButtonClass} max-w-xs disabled:opacity-60`}
+                    >
+                      {actionLoading ? "Enviando..." : "Reenviar correo de confirmación"}
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {status === "informacion" && !editingInfo && (
+                <div className="mt-8 max-w-sm">
+                  <button
+                    type="button"
+                    onClick={() => setEditingInfo(true)}
+                    className={primaryButtonClass}
+                  >
+                    Corregir y reenviar solicitud
+                  </button>
+                </div>
+              )}
+
+              {status === "informacion" && editingInfo && (
+                <div className="mt-8 space-y-4 rounded-2xl bg-white/80 p-5">
+                  <h3 className="font-heading text-xl font-bold">Actualiza los datos del refugio</h3>
+                  <TextField
+                    id="edit-nombre"
+                    label="Nombre del refugio"
+                    value={formValues.nombre}
+                    onChange={(e) => setFormValues((p) => ({ ...p, nombre: e.target.value }))}
+                  />
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    <TextField
+                      id="edit-ciudad"
+                      label="Ciudad"
+                      value={formValues.ciudad}
+                      onChange={(e) => setFormValues((p) => ({ ...p, ciudad: e.target.value }))}
+                    />
+                    <TextField
+                      id="edit-telefono"
+                      label="Teléfono"
+                      value={formValues.telefono}
+                      onChange={(e) => setFormValues((p) => ({ ...p, telefono: e.target.value }))}
+                    />
+                  </div>
+                  <TextField
+                    id="edit-direccion"
+                    label="Dirección"
+                    value={formValues.direccion}
+                    onChange={(e) => setFormValues((p) => ({ ...p, direccion: e.target.value }))}
+                  />
+                  <TextAreaField
+                    id="edit-descripcion"
+                    label="Descripción"
+                    rows={3}
+                    value={formValues.descripcion}
+                    onChange={(e) => setFormValues((p) => ({ ...p, descripcion: e.target.value }))}
+                  />
+                  <div className="flex flex-wrap gap-3 pt-2">
+                    <button
+                      type="button"
+                      disabled={actionLoading}
+                      onClick={() => void handleSaveAndResubmit()}
+                      className={`${primaryButtonClass} max-w-xs disabled:opacity-60`}
+                    >
+                      {actionLoading ? "Reenviando..." : "Guardar y reenviar"}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={actionLoading}
+                      onClick={() => setEditingInfo(false)}
+                      className={`${secondaryButtonClass} max-w-40`}
+                    >
+                      Cancelar
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {status === "activo" && (
+                <div className="mt-8 max-w-sm">
+                  <button
+                    type="button"
+                    onClick={() => navigate("/refugio/inicio")}
+                    className={primaryButtonClass}
+                  >
+                    Ir al panel de mi refugio
+                  </button>
+                </div>
+              )}
+
+              {(status === "rechazado" || status === "suspendido") && (
+                <p className="mt-8 text-sm leading-6 text-ink/70">
+                  ¿Tienes dudas? Escríbenos a{" "}
+                  <a
+                    href="mailto:hola@petmatch.mx"
+                    className="font-extrabold text-ink underline underline-offset-4"
+                  >
+                    hola@petmatch.mx
+                  </a>
+                  .
+                </p>
+              )}
+            </section>
+
+            <section
+              aria-labelledby="datos-solicitud"
+              style={{ animationDelay: "440ms" }}
+              className="anim-fade-up mt-6 rounded-[2rem] bg-white/50 p-6 sm:p-8"
+            >
+              <h2 id="datos-solicitud" className="font-heading text-2xl font-bold">
+                Datos de tu solicitud
+              </h2>
+              <dl className="mt-5 grid gap-x-8 gap-y-4 sm:grid-cols-2">
+                {[
+                  ["Refugio", shelter.nombre],
+                  ["Ciudad", shelter.ciudad],
+                  ["Responsable", shelter.nombre_responsable],
+                  ["Correo de acceso", user?.email ?? shelter.correo],
+                  ["Fecha de envío", formatDate(shelter.enviada_en ?? shelter.creado_en)],
+                ].map(([term, value]) => (
+                  <div key={term}>
+                    <dt className="text-xs font-extrabold uppercase tracking-[0.12em] text-ink/60">
+                      {term}
+                    </dt>
+                    <dd className="mt-1 break-words font-bold">{value}</dd>
+                  </div>
                 ))}
-              </ul>
-            )}
-          </div>
-        </section>
+              </dl>
+            </section>
+          </>
+        )}
       </main>
     </div>
   );

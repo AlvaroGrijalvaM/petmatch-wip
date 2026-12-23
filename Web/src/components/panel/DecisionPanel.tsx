@@ -89,15 +89,15 @@ function ReasonForm({
 export default function DecisionPanel({
   shelterName,
   email,
-  submitting = false,
-  error,
+  isSubmitting = false,
+  error = null,
   onDecide,
 }: {
   shelterName: string;
   email: string;
-  submitting?: boolean;
+  isSubmitting?: boolean;
   error?: string | null;
-  onDecide: (decision: Decision) => void | Promise<void>;
+  onDecide: (decision: Decision) => void;
 }) {
   const [action, setAction] = useState<DecisionAction | null>(null);
   // Decisión lista, esperando la confirmación del Super Admin.
@@ -117,7 +117,16 @@ export default function DecisionPanel({
         Revisa los datos, los documentos y las fotos antes de decidir.
       </p>
 
-      <fieldset className="mt-5">
+      {error && (
+        <p
+          role="alert"
+          className="anim-error mt-4 rounded-2xl border-2 border-ink/80 bg-white px-4 py-3 text-sm font-bold text-ink"
+        >
+          ⚠ {error}
+        </p>
+      )}
+
+      <fieldset className="mt-5" disabled={isSubmitting}>
         <legend className="sr-only">Elige una acción</legend>
         <div className="grid gap-3">
           {OPTIONS.map((option) => (
@@ -143,11 +152,11 @@ export default function DecisionPanel({
         {action === "approve" && (
           <button
             type="button"
-            disabled={submitting}
+            disabled={isSubmitting}
             className={`${primary} disabled:cursor-not-allowed disabled:opacity-60`}
             onClick={() => setPending({ action: "approve" })}
           >
-            {submitting ? "Guardando..." : "Aprobar solicitud"}
+            {isSubmitting ? "Procesando..." : "Aprobar solicitud"}
           </button>
         )}
         {(action === "reject" || action === "info") && (
@@ -160,23 +169,18 @@ export default function DecisionPanel({
         )}
       </div>
 
-      {error && (
-        <p role="alert" className="mt-4 rounded-2xl bg-ink px-4 py-3 text-sm font-bold text-background">
-          {error}
-        </p>
-      )}
-
       <ConfirmDialog
         open={pending !== null}
         title={pendingLabel ? `${pendingLabel}?` : ""}
-        confirmLabel={submitting ? "Guardando..." : "Confirmar"}
+        confirmLabel={isSubmitting ? "Guardando..." : "Confirmar"}
         onCancel={() => {
-          if (!submitting) setPending(null);
+          if (!isSubmitting) setPending(null);
         }}
-        onConfirm={async () => {
-          if (!pending || submitting) return;
-          await onDecide(pending);
-          setPending(null);
+        onConfirm={() => {
+          if (pending && !isSubmitting) {
+            onDecide(pending);
+            setPending(null);
+          }
         }}
       >
         {pending?.action === "approve" && (

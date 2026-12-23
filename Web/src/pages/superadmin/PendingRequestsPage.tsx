@@ -1,9 +1,7 @@
-import { useEffect, useState } from "react";
+﻿import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import SuperAdminLayout from "@/components/panel/SuperAdminLayout";
-import { supabase } from "@/lib/supabase";
-import { SHELTER_STATUS_LABEL, mapEnumLabel } from "@/lib/mappers";
-import type { ShelterStatus } from "@/lib/types";
+import { fetchPendingShelterRequests } from "@/services/superadmin.service";
 
 const dateFormat = new Intl.DateTimeFormat("es-MX", {
   day: "numeric",
@@ -14,56 +12,17 @@ const dateFormat = new Intl.DateTimeFormat("es-MX", {
 const reviewButtonClass =
   "inline-flex items-center justify-center rounded-full bg-ink px-5 py-2.5 text-sm font-extrabold text-background transition hover:-translate-y-0.5 hover:bg-ink/85 active:scale-[0.98]";
 
-interface PendingShelterRow {
-  id: string;
-  nombre: string;
-  ciudad: string;
-  estado: ShelterStatus;
-  enviada_en: string | null;
-  creado_en: string;
-}
-
 export default function PendingRequestsPage() {
-  const [requests, setRequests] = useState<PendingShelterRow[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    let active = true;
-
-    async function loadRequests() {
-      setLoading(true);
-      setError(null);
-      try {
-        // De la más antigua a la más reciente (RF-12).
-        const { data, error: reqError } = await supabase
-          .from("refugios")
-          .select("id, nombre, ciudad, estado, enviada_en, creado_en")
-          .in("estado", ["pendiente_verificacion", "informacion_adicional_requerida"])
-          .order("enviada_en", { ascending: true, nullsFirst: false });
-
-        if (!active) return;
-        if (reqError) throw reqError;
-
-        const rows = ((data ?? []) as PendingShelterRow[]).slice().sort((a, b) => {
-          const da = a.enviada_en ?? a.creado_en;
-          const db = b.enviada_en ?? b.creado_en;
-          return new Date(da).getTime() - new Date(db).getTime();
-        });
-        setRequests(rows);
-      } catch (err) {
-        if (!active) return;
-        setError(err instanceof Error ? err.message : "No pudimos cargar las solicitudes pendientes.");
-      } finally {
-        if (active) setLoading(false);
-      }
-    }
-
-    void loadRequests();
-    return () => {
-      active = false;
-    };
-  }, []);
+  const {
+    data: requests = [],
+    isLoading,
+    isError,
+    error,
+    refetch,
+  } = useQuery({
+    queryKey: ["superadmin", "pending-requests"],
+    queryFn: fetchPendingShelterRequests,
+  });
 
   return (
     <SuperAdminLayout>
@@ -100,15 +59,23 @@ export default function PendingRequestsPage() {
         style={{ animationDelay: "340ms" }}
         className="anim-fade-up mt-8 rounded-[2rem] bg-white/70 p-4 shadow-soft backdrop-blur sm:p-6"
       >
-        {error && (
-          <p role="alert" className="mb-4 rounded-2xl bg-ink px-5 py-3 text-sm font-bold text-background">
-            {error}
-          </p>
-        )}
-
-        {loading ? (
-          <div className="px-4 py-14 text-center font-semibold text-ink/70">
-            Cargando solicitudes pendientes...
+        {isLoading ? (
+          <div className="flex flex-col items-center gap-3 px-4 py-14 text-center">
+            <div className="size-10 animate-spin rounded-full border-4 border-ink/20 border-t-ink" />
+            <p className="text-sm font-bold text-ink/70">Cargando solicitudes pendientes...</p>
+          </div>
+        ) : isError ? (
+          <div role="alert" className="px-4 py-12 text-center">
+            <p className="font-bold text-ink">
+              ⚠ {error instanceof Error ? error.message : "No se pudieron cargar las solicitudes."}
+            </p>
+            <button
+              type="button"
+              onClick={() => void refetch()}
+              className="mt-4 rounded-full border-2 border-ink/80 px-5 py-2.5 text-sm font-extrabold transition hover:bg-white"
+            >
+              Reintentar
+            </button>
           </div>
         ) : requests.length === 0 ? (
           <div className="px-4 py-14 text-center">
@@ -122,7 +89,6 @@ export default function PendingRequestsPage() {
           </div>
         ) : (
           <>
-            {/* Tabla en pantallas medianas y grandes */}
             <table className="hidden w-full text-left md:table">
               <caption className="sr-only">
                 Solicitudes de registro de refugios pendientes de verificación
@@ -139,17 +105,13 @@ export default function PendingRequestsPage() {
                     Fecha de envío
                   </th>
                   <th scope="col" className="px-4 py-3">
-                    Estado
-                  </th>
-                  <th scope="col" className="px-4 py-3">
                     <span className="sr-only">Acciones</span>
                   </th>
                 </tr>
               </thead>
               <tbody>
                 {requests.map((request) => {
-                  const sentAt = request.enviada_en ?? request.creado_en;
-                  const statusLabel = mapEnumLabel(SHELTER_STATUS_LABEL, request.estado);
+                  const sentDate = request.enviada_en ?? request.creado_en;
                   return (
                     <tr key={request.id} className="border-t border-ink/10">
                       <th scope="row" className="px-4 py-4 font-heading text-lg font-bold">
@@ -157,21 +119,13 @@ export default function PendingRequestsPage() {
                       </th>
                       <td className="px-4 py-4 font-semibold text-ink/80">{request.ciudad}</td>
                       <td className="px-4 py-4 font-semibold text-ink/80">
-                        {dateFormat.format(new Date(sentAt))}
-                      </td>
-                      <td className="px-4 py-4">
-                        <span
-                          className={`inline-flex rounded-full px-3 py-1 text-xs font-extrabold ${
-                            request.estado === "informacion_adicional_requerida"
-                              ? "bg-accent-warm text-ink"
-                              : "bg-accent text-ink"
-                          }`}
-                        >
-                          {statusLabel}
-                        </span>
+                        {dateFormat.format(new Date(sentDate))}
                       </td>
                       <td className="px-4 py-4 text-right">
-                        <Link to={`/admin/solicitudes/${request.id}`} className={reviewButtonClass}>
+                        <Link
+                          to={`/admin/solicitudes/${request.id}`}
+                          className={reviewButtonClass}
+                        >
                           Revisar
                           <span className="sr-only"> solicitud de {request.nombre}</span>
                         </Link>
@@ -182,28 +136,15 @@ export default function PendingRequestsPage() {
               </tbody>
             </table>
 
-            {/* Tarjetas en celular */}
             <ul className="space-y-3 md:hidden">
               {requests.map((request) => {
-                const sentAt = request.enviada_en ?? request.creado_en;
-                const statusLabel = mapEnumLabel(SHELTER_STATUS_LABEL, request.estado);
+                const sentDate = request.enviada_en ?? request.creado_en;
                 return (
                   <li key={request.id} className="rounded-2xl bg-white p-5">
-                    <div className="flex items-start justify-between gap-2">
-                      <p className="font-heading text-xl font-bold">{request.nombre}</p>
-                      <span
-                        className={`shrink-0 rounded-full px-3 py-1 text-xs font-extrabold ${
-                          request.estado === "informacion_adicional_requerida"
-                            ? "bg-accent-warm text-ink"
-                            : "bg-accent text-ink"
-                        }`}
-                      >
-                        {statusLabel}
-                      </span>
-                    </div>
+                    <p className="font-heading text-xl font-bold">{request.nombre}</p>
                     <p className="mt-1 text-sm font-semibold text-ink/70">{request.ciudad}</p>
                     <p className="mt-0.5 text-sm text-ink/60">
-                      Enviada el {dateFormat.format(new Date(sentAt))}
+                      Enviada el {dateFormat.format(new Date(sentDate))}
                     </p>
                     <Link
                       to={`/admin/solicitudes/${request.id}`}

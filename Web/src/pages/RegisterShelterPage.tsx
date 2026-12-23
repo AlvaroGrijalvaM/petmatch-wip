@@ -9,7 +9,7 @@ import StatusMessage from "@/components/auth/StatusMessage";
 import { TextAreaField, TextField } from "@/components/auth/TextField";
 import { linkClass, primaryButtonClass, secondaryButtonClass } from "@/components/auth/styles";
 import FileDropzone from "@/components/registro/FileDropzone";
-import { apiRequest } from "@/lib/api";
+import { ApiError, apiClient } from "@/lib/apiClient";
 
 
 const REGISTER_IMAGE_URL =
@@ -50,7 +50,10 @@ const emailField = (requiredMessage: string) =>
 /* ---------- Validación del formulario (RF-08, RF-09, RNF-15, RNF-19) ---------- */
 const registerSchema = z.object({
   shelterName: z.string().trim().min(2, "Escribe el nombre del refugio (mínimo 2 caracteres)."),
-  responsibleName: z.string().trim().min(2, "Escribe el nombre del responsable (mínimo 2 caracteres)."),
+  responsibleName: z
+    .string()
+    .trim()
+    .min(2, "Escribe el nombre del responsable (mínimo 2 caracteres)."),
   contactEmail: emailField("Escribe el correo de contacto del refugio."),
   phone: z
     .string()
@@ -63,9 +66,12 @@ const registerSchema = z.object({
       },
       "Escribe un teléfono válido de 10 dígitos, por ejemplo 55 1234 5678.",
     ),
-  city: z.string().trim().min(2, "Escribe la ciudad del refugio."),
+  city: z.string().trim().min(2, "Escribe la ciudad del refugio (mínimo 2 caracteres)."),
   address: z.string().trim().min(5, "Escribe la dirección del refugio (mínimo 5 caracteres)."),
-  description: z.string().trim().min(10, "Escribe una descripción breve del refugio (mínimo 10 caracteres)."),
+  description: z
+    .string()
+    .trim()
+    .min(10, "Escribe una descripción breve del refugio (mínimo 10 caracteres)."),
   accessEmail: emailField("Escribe el correo con el que iniciarás sesión."),
   password: z.string().min(8, "La contraseña debe tener al menos 8 caracteres."),
   identification: docFile("Adjunta la identificación oficial del responsable."),
@@ -109,8 +115,8 @@ function SectionTitle({ id, number, children }: { id: string; number: number; ch
 
 export default function RegisterShelterPage() {
   const [sentTo, setSentTo] = useState<string | null>(null);
-  const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
   const {
     register,
@@ -138,18 +144,20 @@ export default function RegisterShelterPage() {
 
   async function onSubmit(values: RegisterValues) {
     setSubmitError(null);
-    setSubmitting(true);
+    setIsSubmitting(true);
+
     try {
       const formData = new FormData();
-      formData.append("email", values.accessEmail.trim());
-      formData.append("contactEmail", values.contactEmail.trim());
+      formData.append("email", values.accessEmail);
+      formData.append("contactEmail", values.contactEmail);
       formData.append("password", values.password);
-      formData.append("nombreResponsable", values.responsibleName.trim());
-      formData.append("nombreRefugio", values.shelterName.trim());
-      formData.append("telefono", values.phone.trim());
-      formData.append("ciudad", values.city.trim());
-      formData.append("direccion", values.address.trim());
-      formData.append("descripcion", values.description.trim());
+      formData.append("nombreResponsable", values.responsibleName);
+      formData.append("nombreRefugio", values.shelterName);
+      formData.append("telefono", values.phone);
+      formData.append("ciudad", values.city);
+      formData.append("direccion", values.address);
+      formData.append("descripcion", values.description);
+
       formData.append("identification", values.identification);
       formData.append("addressProof", values.addressProof);
       formData.append("existenceProof", values.existenceProof);
@@ -157,17 +165,18 @@ export default function RegisterShelterPage() {
         formData.append("photos", photo);
       }
 
-      await apiRequest("/auth/register-shelter", {
-        method: "POST",
-        body: formData,
-      });
+      await apiClient.post("/auth/register-shelter", formData, { skipAuth: true });
 
       setSentTo(values.accessEmail);
       window.scrollTo({ top: 0, behavior: "smooth" });
     } catch (err) {
-      setSubmitError(err instanceof Error ? err.message : "No se pudo enviar la solicitud. Intenta de nuevo.");
+      if (err instanceof ApiError) {
+        setSubmitError(err.message);
+      } else {
+        setSubmitError("No pudimos enviar tu solicitud en este momento. Inténtalo de nuevo.");
+      }
     } finally {
-      setSubmitting(false);
+      setIsSubmitting(false);
     }
   }
 
@@ -476,17 +485,17 @@ export default function RegisterShelterPage() {
               )}
 
               {submitError && (
-                <p role="alert" className="anim-error rounded-2xl bg-white p-4 text-sm font-bold text-ink">
+                <p role="alert" className="anim-error rounded-2xl border-2 border-ink/80 bg-white p-4 text-sm font-bold">
                   ⚠ {submitError}
                 </p>
               )}
 
               <button
                 type="submit"
-                disabled={submitting}
-                className={`${primaryButtonClass} disabled:opacity-50`}
+                disabled={isSubmitting}
+                className={`${primaryButtonClass} disabled:cursor-not-allowed disabled:opacity-60`}
               >
-                {submitting ? "Enviando solicitud..." : "Enviar solicitud"}
+                {isSubmitting ? "Enviando solicitud..." : "Enviar solicitud"}
               </button>
 
               <p className="border-t border-ink/20 pt-6 text-sm leading-6 text-ink/80">

@@ -167,7 +167,9 @@ export async function registerShelter(req: Request, res: Response, next: NextFun
       await sendTransactionalEmail({
         to: body.email,
         subject: "PetMatch: Confirma tu correo para enviar tu solicitud de refugio",
-        text: `Hola ${body.nombreResponsable},\n\nConfirma tu correo electrónico en el siguiente enlace (válido por 1 hora):\n${linkData.properties.action_link}`,
+        text: `Hola ${body.nombreResponsable},\n\nConfirma tu correo electrónico en el siguiente enlace (válido por 1 hora):\n${linkData.properties.action_link}\n\nUna vez confirmado, tu solicitud será enviada al Super Admin para revisión.`,
+        actionUrl: linkData.properties.action_link,
+        actionText: "Confirmar mi correo",
       });
     }
 
@@ -217,6 +219,15 @@ export async function submitShelterRequest(req: Request, res: Response, next: Ne
 
     if (!["correo_por_confirmar", "informacion_adicional_requerida"].includes(refugio.estado)) {
       throw new AppError(`No puedes enviar la solicitud en el estado actual (${refugio.estado}).`, 400);
+    }
+
+    // Comprobar que la documentación esté completa (3 documentos y al menos 3 fotos) mediante la función RPC de la BD (RF-09, RN-18)
+    const { data: isComplete, error: rpcErr } = await supabaseAdmin.rpc("refugio_documentacion_completa", {
+      p_refugio: refugio.id,
+    });
+
+    if (rpcErr || !isComplete) {
+      throw new AppError("Tu solicitud aún no cumple con la documentación obligatoria (3 documentos y al menos 3 fotos).", 400);
     }
 
     const { error: updErr } = await supabaseAdmin

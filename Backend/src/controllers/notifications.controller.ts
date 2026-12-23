@@ -3,6 +3,7 @@ import { z } from "zod";
 import { supabaseAdmin } from "../config/supabase";
 import { AppError } from "../middlewares/errorHandler";
 import { dispatchPendingNotifications } from "../services/notificationDispatcher.service";
+import type { ScheduledTaskStats } from "../types/database";
 
 const deviceTokenSchema = z.object({
   tokenFcm: z.string().min(10, "Token FCM inválido"),
@@ -67,13 +68,15 @@ export async function triggerJobsManually(_req: Request, res: Response, next: Ne
     }
 
     const dispatched = await dispatchPendingNotifications();
+    const stats = (cronStats as ScheduledTaskStats[])?.[0] ?? null;
 
     res.json({
       ok: true,
-      cronStats,
+      cronStats: stats,
       notificacionesDespachadas: dispatched,
     });
   } catch (err) {
     next(err);
   }
 }
+

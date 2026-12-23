@@ -9,13 +9,14 @@ const items: TopNavItem[] = [
   { label: "Entrevistas", to: "/admin/entrevistas", paths: ["/admin/entrevistas"] },
   { label: "Entregas", to: "/admin/entregas", paths: ["/admin/entregas"] },
   { label: "Donaciones", to: "/admin/donaciones", paths: ["/admin/donaciones"] },
+  { label: "Categorías", to: "/admin/categorias", paths: ["/admin/categorias"] },
   { label: "Bitácora", to: "/admin/bitacora", paths: ["/admin/bitacora"] },
 ];
 
 export default function SuperAdminLayout({ children }: { children: ReactNode }) {
   return (
     <div className="min-h-screen overflow-x-hidden bg-linear-to-br from-cards to-cards-2 text-ink">
-      <PanelHeader />
+      <PanelHeader userLabel="Super Admin" />
       <div className="mx-auto w-full max-w-7xl px-4 sm:px-8">
         <TopNav items={items} />
       </div>

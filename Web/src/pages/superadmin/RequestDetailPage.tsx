@@ -1,11 +1,10 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { Link, useParams } from "react-router-dom";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import SuperAdminLayout from "@/components/panel/SuperAdminLayout";
 import DecisionPanel, { type Decision } from "@/components/panel/DecisionPanel";
-import RequestFiles, { type RequestFileItem } from "@/components/panel/RequestFiles";
-import { supabase } from "@/lib/supabase";
-import { SHELTER_STATUS_LABEL, mapEnumLabel } from "@/lib/mappers";
-import type { ShelterDocumentRecord, ShelterRecord } from "@/lib/types";
+import RequestFiles from "@/components/panel/RequestFiles";
+import { fetchShelterRequestDetail, resolveShelterRequest } from "@/services/superadmin.service";
 
 const dateFormat = new Intl.DateTimeFormat("es-MX", {
   day: "numeric",
@@ -44,151 +43,78 @@ const RESULTS = {
 
 export default function RequestDetailPage() {
   const { id = "" } = useParams();
-  const [shelter, setShelter] = useState<ShelterRecord | null>(null);
-  const [documents, setDocuments] = useState<RequestFileItem[]>([]);
-  const [photos, setPhotos] = useState<RequestFileItem[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
-  const [submitting, setSubmitting] = useState(false);
-  const [decisionError, setDecisionError] = useState<string | null>(null);
+  const queryClient = useQueryClient();
   const [decision, setDecision] = useState<Decision | null>(null);
+  const [mutationError, setMutationError] = useState<string | null>(null);
 
-  useEffect(() => {
-    let active = true;
+  const { data, isLoading, isError, error, refetch } = useQuery({
+    queryKey: ["superadmin", "shelter-request-detail", id],
+    queryFn: () => fetchShelterRequestDetail(id),
+    enabled: Boolean(id),
+  });
 
-    async function loadDetail() {
-      if (!id) {
-        setLoading(false);
-        return;
-      }
-      setLoading(true);
-      setLoadError(null);
-      try {
-        const [shelterRes, docsRes] = await Promise.all([
-          supabase.from("refugios").select("*").eq("id", id).maybeSingle(),
-          supabase
-            .from("documentos_refugio")
-            .select("*")
-            .eq("refugio_id", id)
-            .order("subido_en", { ascending: true }),
-        ]);
+  const resolveMutation = useMutation({
+    mutationFn: async (d: Decision) => {
+      setMutationError(null);
+      await resolveShelterRequest(id, d.action, d.text);
+    },
+    onSuccess: (_, d) => {
+      setDecision(d);
+      void queryClient.invalidateQueries({ queryKey: ["superadmin", "pending-requests"] });
+      void queryClient.invalidateQueries({ queryKey: ["superadmin", "active-shelters"] });
+      void queryClient.invalidateQueries({ queryKey: ["superadmin", "shelter-request-detail", id] });
+      void queryClient.invalidateQueries({ queryKey: ["superadmin", "dashboard-stats"] });
+    },
+    onError: (err: Error) => {
+      setMutationError(err.message || "No se pudo procesar la decisión.");
+    },
+  });
 
-        if (!active) return;
-        if (shelterRes.error) throw shelterRes.error;
-        if (docsRes.error) throw docsRes.error;
-
-        const shelterRow = (shelterRes.data as ShelterRecord | null) ?? null;
-        setShelter(shelterRow);
-
-        const rawDocs = (docsRes.data ?? []) as ShelterDocumentRecord[];
-        const signedFiles: RequestFileItem[] = await Promise.all(
-          rawDocs.map(async (doc) => {
-            const [viewRes, dlRes] = await Promise.all([
-              supabase.storage.from("refugio-documentos").createSignedUrl(doc.storage_path, 3600),
-              supabase.storage
-                .from("refugio-documentos")
-                .createSignedUrl(doc.storage_path, 3600, { download: doc.nombre_archivo }),
-            ]);
-
-            return {
-              id: doc.id,
-              tipo: doc.tipo,
-              fileName: doc.nombre_archivo,
-              mimeType: doc.mime_type,
-              sizeBytes: doc.tamano_bytes,
-              url: viewRes.data?.signedUrl ?? null,
-              downloadUrl: dlRes.data?.signedUrl ?? viewRes.data?.signedUrl ?? null,
-            };
-          }),
-        );
-
-        if (!active) return;
-        setDocuments(signedFiles.filter((f) => f.tipo !== "foto"));
-        setPhotos(signedFiles.filter((f) => f.tipo === "foto"));
-      } catch (err) {
-        if (!active) return;
-        setLoadError(err instanceof Error ? err.message : "No pudimos cargar los datos de la solicitud.");
-      } finally {
-        if (active) setLoading(false);
-      }
-    }
-
-    void loadDetail();
-    return () => {
-      active = false;
-    };
-  }, [id]);
-
-  async function handleDecide(nextDecision: Decision) {
-    if (!shelter) return;
-    setSubmitting(true);
-    setDecisionError(null);
-    try {
-      const nextStatus =
-        nextDecision.action === "approve"
-          ? "activo"
-          : nextDecision.action === "reject"
-            ? "rechazado"
-            : "informacion_adicional_requerida";
-
-      const payload =
-        nextDecision.action === "approve"
-          ? { estado: nextStatus }
-          : { estado: nextStatus, motivo_estado: nextDecision.text?.trim() || null };
-
-      const { data, error } = await supabase
-        .from("refugios")
-        .update(payload)
-        .eq("id", shelter.id)
-        .select()
-        .single();
-
-      if (error) throw error;
-      setShelter(data as ShelterRecord);
-      setDecision(nextDecision);
-    } catch (err) {
-      setDecisionError(
-        err instanceof Error ? err.message : "No pudimos guardar tu decisión. Intenta de nuevo.",
-      );
-    } finally {
-      setSubmitting(false);
-    }
-  }
-
-  if (loading) {
+  if (isLoading) {
     return (
       <SuperAdminLayout>
-        <div role="status" className="rounded-[2rem] bg-white/70 px-6 py-16 text-center shadow-soft">
-          <p className="font-heading text-2xl font-bold">Cargando solicitud...</p>
+        <div className="flex flex-col items-center justify-center gap-3 px-4 py-20 text-center">
+          <div className="size-10 animate-spin rounded-full border-4 border-ink/20 border-t-ink" />
+          <p className="text-sm font-bold text-ink/70">Cargando detalles de la solicitud...</p>
         </div>
       </SuperAdminLayout>
     );
   }
 
-  if (loadError || !shelter) {
+  if (isError || !data?.shelter) {
     return (
       <SuperAdminLayout>
         <div role="status" className="rounded-[2rem] bg-white/70 px-6 py-16 text-center shadow-soft">
-          <h1 className="font-heading text-3xl font-bold">
-            {loadError ? "No pudimos cargar esta solicitud" : "No encontramos esta solicitud"}
-          </h1>
+          <h1 className="font-heading text-3xl font-bold">No encontramos esta solicitud</h1>
           <p className="mx-auto mt-3 max-w-md leading-7 text-ink/70">
-            {loadError || "Puede que ya se haya resuelto o que el enlace no sea correcto."}
+            {isError && error instanceof Error
+              ? error.message
+              : "Puede que ya se haya resuelto o que el enlace no sea correcto."}
           </p>
-          <Link
-            to="/admin/solicitudes"
-            className="mt-8 inline-flex rounded-full bg-ink px-6 py-3 font-extrabold text-background transition hover:bg-ink/85"
-          >
-            Volver a solicitudes
-          </Link>
+          <div className="mt-8 flex justify-center gap-3">
+            {isError && (
+              <button
+                type="button"
+                onClick={() => void refetch()}
+                className="rounded-full border-2 border-ink/80 px-6 py-3 font-extrabold transition hover:bg-white"
+              >
+                Reintentar
+              </button>
+            )}
+            <Link
+              to="/admin/solicitudes"
+              className="inline-flex rounded-full bg-ink px-6 py-3 font-extrabold text-background transition hover:bg-ink/85"
+            >
+              Volver a solicitudes
+            </Link>
+          </div>
         </div>
       </SuperAdminLayout>
     );
   }
 
+  const { shelter, documents, photos } = data;
   const result = decision ? RESULTS[decision.action] : null;
-  const sentAt = shelter.enviada_en ?? shelter.creado_en;
-  const canDecide = shelter.estado === "pendiente_verificacion";
 
   const fields: { label: string; value: string }[] = [
     { label: "Responsable", value: shelter.nombre_responsable },
@@ -197,6 +123,8 @@ export default function RequestDetailPage() {
     { label: "Ciudad", value: shelter.ciudad },
     { label: "Dirección", value: shelter.direccion },
   ];
+
+  const sentDate = shelter.enviada_en ?? shelter.creado_en;
 
   return (
     <SuperAdminLayout>
@@ -214,11 +142,19 @@ export default function RequestDetailPage() {
             {shelter.nombre}
           </h1>
           <p style={{ animationDelay: "160ms" }} className="anim-fade-up mt-3 text-ink/70">
-            Enviada el {dateFormat.format(new Date(sentAt))}
+            Enviada el {dateFormat.format(new Date(sentDate))}
           </p>
         </div>
         <span className="anim-fade-up inline-flex items-center rounded-full bg-accent px-4 py-2 text-sm font-extrabold">
-          {result ? result.badge : mapEnumLabel(SHELTER_STATUS_LABEL, shelter.estado)}
+          {result
+            ? result.badge
+            : shelter.estado === "activo"
+            ? "Aprobada"
+            : shelter.estado === "rechazado"
+            ? "Rechazada"
+            : shelter.estado === "informacion_adicional_requerida"
+            ? "Información requerida"
+            : "Pendiente de verificación"}
         </span>
       </div>
 
@@ -274,37 +210,35 @@ export default function RequestDetailPage() {
                 Volver a solicitudes
               </Link>
             </div>
-          ) : canDecide ? (
-            <DecisionPanel
-              shelterName={shelter.nombre}
-              email={shelter.correo}
-              submitting={submitting}
-              error={decisionError}
-              onDecide={handleDecide}
-            />
-          ) : (
-            <div className="rounded-[2rem] bg-white/70 p-8 shadow-soft backdrop-blur">
-              <p className="eyebrow text-ink/70">Estado actual</p>
-              <h2 className="mt-2 font-heading text-2xl font-bold">
-                {mapEnumLabel(SHELTER_STATUS_LABEL, shelter.estado)}
-              </h2>
-              <p className="mt-3 text-sm leading-6 text-ink/75">
-                {shelter.estado === "informacion_adicional_requerida"
-                  ? "Ya solicitaste información adicional. Cuando el representante envíe sus correcciones, la solicitud volverá a Pendiente de verificación."
-                  : "Esta solicitud ya fue resuelta y no admite nuevas acciones desde aquí."}
+          ) : shelter.estado !== "pendiente_verificacion" ? (
+            <div role="status" className="rounded-[2rem] bg-white/70 p-8 shadow-soft backdrop-blur">
+              <span className="flex size-14 items-center justify-center rounded-full bg-accent text-2xl font-bold">
+                ✓
+              </span>
+              <h2 className="mt-5 font-heading text-2xl font-bold">Solicitud ya resuelta</h2>
+              <p className="mt-2 text-sm leading-6 text-ink/75">
+                Esta solicitud ya fue atendida y se encuentra en estado <strong>{shelter.estado}</strong>.
               </p>
               {shelter.motivo_estado && (
                 <blockquote className="mt-4 rounded-2xl bg-cards-2/40 p-4 text-sm leading-6">
-                  <strong>Motivo registrado:</strong> {shelter.motivo_estado}
+                  {shelter.motivo_estado}
                 </blockquote>
               )}
               <Link
                 to="/admin/solicitudes"
-                className="mt-6 flex w-full items-center justify-center rounded-full bg-ink px-6 py-4 font-extrabold text-background transition hover:-translate-y-0.5 hover:bg-ink/85"
+                className="mt-7 flex w-full items-center justify-center rounded-full bg-ink px-6 py-4 font-extrabold text-background transition hover:-translate-y-0.5 hover:bg-ink/85"
               >
                 Volver a solicitudes
               </Link>
             </div>
+          ) : (
+            <DecisionPanel
+              shelterName={shelter.nombre}
+              email={shelter.correo}
+              isSubmitting={resolveMutation.isPending}
+              error={mutationError}
+              onDecide={(d) => resolveMutation.mutate(d)}
+            />
           )}
         </aside>
       </div>

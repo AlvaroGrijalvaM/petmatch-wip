@@ -1,12 +1,13 @@
 import { useEffect } from "react";
 import { BrowserRouter, Route, Routes, useLocation } from "react-router-dom";
+import ProtectedRoute from "@/components/auth/ProtectedRoute";
+import { useAuthStore } from "@/store/useAuthStore";
 import Footer from "./components/compartidos/Footer";
 import Hero from "./components/principal/Hero";
 import Navbar from "./components/compartidos/Navbar";
 import Reveal from "./components/compartidos/Reveal";
 import Section from "./components/compartidos/Section";
 import ShelterSteps from "./components/principal/ShelterSteps";
-import { ProtectedRoute } from "@/components/auth/ProtectedRoute";
 import LoginPage from "@/pages/LoginPage";
 import ForgotPasswordPage from "@/pages/ForgotPasswordPage";
 import ResetPasswordPage from "@/pages/ResetPasswordPage";
@@ -33,6 +34,7 @@ import ShelterScheduleInterviewsPage from "@/pages/refugio/ScheduleInterviewsPag
 import ShelterAgendaPage from "@/pages/refugio/AgendaPage";
 import InterviewsPage from "@/pages/superadmin/InterviewsPage";
 import SuperAdminHomePage from "@/pages/superadmin/HomePage";
+import CategoriesPage from "@/pages/superadmin/CategoriesPage";
 import ShelterPhotosPage from "@/pages/refugio/ShelterPhotosPage";
 import ShelterCategoriesPage from "@/pages/refugio/CategoriesPage";
 import ShelterDeliveriesPage from "@/pages/refugio/DeliveriesPage";
@@ -98,9 +100,9 @@ function AnimatedRoutes() {
   return (
     <div key={location.pathname} className="anim-fade-in">
       <Routes location={location}>
-        {/* Rutas Públicas */}
         <Route path="/" element={<LandingPage />} />
         <Route path="/login" element={<LoginPage />} />
+        <Route path="*" element={<LandingPage />} />
         <Route path="/olvide-contrasena" element={<ForgotPasswordPage />} />
         <Route path="/nueva-contrasena" element={<ResetPasswordPage />} />
         <Route path="/registro-refugio" element={<RegisterShelterPage />} />
@@ -108,204 +110,56 @@ function AnimatedRoutes() {
         <Route path="/confirmar-correo" element={<ConfirmEmailPage />} />
         <Route path="/acceso-interno" element={<SuperAdminLoginPage />} />
 
-        {/* Estado de solicitud */}
         <Route
           path="/mi-solicitud"
           element={
-            <ProtectedRoute allowedRoles={["representante", "admin_refugio"]}>
+            <ProtectedRoute
+              allowedRoles={["representante", "admin_refugio"]}
+              requireConfirmedEmail={false}
+            >
               <ShelterRequestStatusPage />
             </ProtectedRoute>
           }
         />
 
-        {/* Panel del Super Admin */}
-        <Route
-          path="/admin/inicio"
-          element={
-            <ProtectedRoute allowedRoles={["super_admin"]}>
-              <SuperAdminHomePage />
-            </ProtectedRoute>
-          }
-        />
-        <Route
-          path="/admin/solicitudes"
-          element={
-            <ProtectedRoute allowedRoles={["super_admin"]}>
-              <PendingRequestsPage />
-            </ProtectedRoute>
-          }
-        />
-        <Route
-          path="/admin/solicitudes/:id"
-          element={
-            <ProtectedRoute allowedRoles={["super_admin"]}>
-              <RequestDetailPage />
-            </ProtectedRoute>
-          }
-        />
-        <Route
-          path="/admin/refugios"
-          element={
-            <ProtectedRoute allowedRoles={["super_admin"]}>
-              <ActiveSheltersPage />
-            </ProtectedRoute>
-          }
-        />
-        <Route
-          path="/admin/donaciones"
-          element={
-            <ProtectedRoute allowedRoles={["super_admin"]}>
-              <DonationsPage />
-            </ProtectedRoute>
-          }
-        />
-        <Route
-          path="/admin/entregas"
-          element={
-            <ProtectedRoute allowedRoles={["super_admin"]}>
-              <AdminDeliveriesPage />
-            </ProtectedRoute>
-          }
-        />
-        <Route
-          path="/admin/entrevistas"
-          element={
-            <ProtectedRoute allowedRoles={["super_admin"]}>
-              <InterviewsPage />
-            </ProtectedRoute>
-          }
-        />
-        <Route
-          path="/admin/bitacora"
-          element={
-            <ProtectedRoute allowedRoles={["super_admin"]}>
-              <LogPage />
-            </ProtectedRoute>
-          }
-        />
+        {/* Rutas protegidas: Super Admin */}
+        <Route path="/admin/inicio" element={<ProtectedRoute allowedRoles={["super_admin"]}><SuperAdminHomePage /></ProtectedRoute>} />
+        <Route path="/admin/solicitudes" element={<ProtectedRoute allowedRoles={["super_admin"]}><PendingRequestsPage /></ProtectedRoute>} />
+        <Route path="/admin/solicitudes/:id" element={<ProtectedRoute allowedRoles={["super_admin"]}><RequestDetailPage /></ProtectedRoute>} />
+        <Route path="/admin/refugios" element={<ProtectedRoute allowedRoles={["super_admin"]}><ActiveSheltersPage /></ProtectedRoute>} />
+        <Route path="/admin/donaciones" element={<ProtectedRoute allowedRoles={["super_admin"]}><DonationsPage /></ProtectedRoute>} />
+        <Route path="/admin/entregas" element={<ProtectedRoute allowedRoles={["super_admin"]}><AdminDeliveriesPage /></ProtectedRoute>} />
+        <Route path="/admin/entrevistas" element={<ProtectedRoute allowedRoles={["super_admin"]}><InterviewsPage /></ProtectedRoute>} />
+        <Route path="/admin/categorias" element={<ProtectedRoute allowedRoles={["super_admin"]}><CategoriesPage /></ProtectedRoute>} />
+        <Route path="/admin/bitacora" element={<ProtectedRoute allowedRoles={["super_admin"]}><LogPage /></ProtectedRoute>} />
 
-        {/* Panel de Administrador de Refugio */}
-        <Route
-          path="/refugio/inicio"
-          element={
-            <ProtectedRoute allowedRoles={["admin_refugio"]} requireActiveShelter>
-              <ShelterHomePage />
-            </ProtectedRoute>
-          }
-        />
-        <Route
-          path="/refugio/mascotas"
-          element={
-            <ProtectedRoute allowedRoles={["admin_refugio"]} requireActiveShelter>
-              <ShelterPetsPage />
-            </ProtectedRoute>
-          }
-        />
-        <Route
-          path="/refugio/mascotas/nueva"
-          element={
-            <ProtectedRoute allowedRoles={["admin_refugio"]} requireActiveShelter>
-              <ShelterPetFormPage />
-            </ProtectedRoute>
-          }
-        />
-        <Route
-          path="/refugio/mascotas/:id/editar"
-          element={
-            <ProtectedRoute allowedRoles={["admin_refugio"]} requireActiveShelter>
-              <ShelterPetFormPage />
-            </ProtectedRoute>
-          }
-        />
-        <Route
-          path="/refugio/adopciones"
-          element={
-            <ProtectedRoute allowedRoles={["admin_refugio"]} requireActiveShelter>
-              <ShelterAdoptionsPage />
-            </ProtectedRoute>
-          }
-        />
-        <Route
-          path="/refugio/adopciones/:id"
-          element={
-            <ProtectedRoute allowedRoles={["admin_refugio"]} requireActiveShelter>
-              <ShelterAdoptionDetailPage />
-            </ProtectedRoute>
-          }
-        />
-        <Route
-          path="/refugio/adopciones/:id/contrato"
-          element={
-            <ProtectedRoute allowedRoles={["admin_refugio"]} requireActiveShelter>
-              <ShelterContractPage />
-            </ProtectedRoute>
-          }
-        />
-        <Route
-          path="/refugio/adopciones/seguimiento"
-          element={
-            <ProtectedRoute allowedRoles={["admin_refugio"]} requireActiveShelter>
-              <ShelterFollowUpPage />
-            </ProtectedRoute>
-          }
-        />
-        <Route
-          path="/refugio/entregas"
-          element={
-            <ProtectedRoute allowedRoles={["admin_refugio"]} requireActiveShelter>
-              <ShelterDeliveriesPage />
-            </ProtectedRoute>
-          }
-        />
-        <Route
-          path="/refugio/entrevistas"
-          element={
-            <ProtectedRoute allowedRoles={["admin_refugio"]} requireActiveShelter>
-              <ShelterScheduleInterviewsPage />
-            </ProtectedRoute>
-          }
-        />
-        <Route
-          path="/refugio/entrevistas/agenda"
-          element={
-            <ProtectedRoute allowedRoles={["admin_refugio"]} requireActiveShelter>
-              <ShelterAgendaPage />
-            </ProtectedRoute>
-          }
-        />
-        <Route
-          path="/refugio/donaciones"
-          element={
-            <ProtectedRoute allowedRoles={["admin_refugio"]} requireActiveShelter>
-              <ShelterDonationsPage />
-            </ProtectedRoute>
-          }
-        />
-        <Route
-          path="/refugio/fotos"
-          element={
-            <ProtectedRoute allowedRoles={["admin_refugio"]} requireActiveShelter>
-              <ShelterPhotosPage />
-            </ProtectedRoute>
-          }
-        />
-        <Route
-          path="/refugio/categorias"
-          element={
-            <ProtectedRoute allowedRoles={["admin_refugio"]} requireActiveShelter>
-              <ShelterCategoriesPage />
-            </ProtectedRoute>
-          }
-        />
-
-        {/* Catch-all ruta no encontrada */}
-        <Route path="*" element={<LandingPage />} />
+        {/* Rutas protegidas: Admin de Refugio */}
+        <Route path="/refugio/inicio" element={<ProtectedRoute allowedRoles={["admin_refugio"]}><ShelterHomePage /></ProtectedRoute>} />
+        <Route path="/refugio/mascotas" element={<ProtectedRoute allowedRoles={["admin_refugio"]}><ShelterPetsPage /></ProtectedRoute>} />
+        <Route path="/refugio/mascotas/nueva" element={<ProtectedRoute allowedRoles={["admin_refugio"]}><ShelterPetFormPage /></ProtectedRoute>} />
+        <Route path="/refugio/mascotas/:id/editar" element={<ProtectedRoute allowedRoles={["admin_refugio"]}><ShelterPetFormPage /></ProtectedRoute>} />
+        <Route path="/refugio/adopciones" element={<ProtectedRoute allowedRoles={["admin_refugio"]}><ShelterAdoptionsPage /></ProtectedRoute>} />
+        <Route path="/refugio/adopciones/:id" element={<ProtectedRoute allowedRoles={["admin_refugio"]}><ShelterAdoptionDetailPage /></ProtectedRoute>} />
+        <Route path="/refugio/adopciones/:id/contrato" element={<ProtectedRoute allowedRoles={["admin_refugio"]}><ShelterContractPage /></ProtectedRoute>} />
+        <Route path="/refugio/adopciones/seguimiento" element={<ProtectedRoute allowedRoles={["admin_refugio"]}><ShelterFollowUpPage /></ProtectedRoute>} />
+        <Route path="/refugio/donaciones" element={<ProtectedRoute allowedRoles={["admin_refugio"]}><ShelterDonationsPage /></ProtectedRoute>} />
+        <Route path="/refugio/entrevistas" element={<ProtectedRoute allowedRoles={["admin_refugio"]}><ShelterScheduleInterviewsPage /></ProtectedRoute>} />
+        <Route path="/refugio/entrevistas/agenda" element={<ProtectedRoute allowedRoles={["admin_refugio"]}><ShelterAgendaPage /></ProtectedRoute>} />
+        <Route path="/refugio/entregas" element={<ProtectedRoute allowedRoles={["admin_refugio"]}><ShelterDeliveriesPage /></ProtectedRoute>} />
+        <Route path="/refugio/fotos" element={<ProtectedRoute allowedRoles={["admin_refugio"]}><ShelterPhotosPage /></ProtectedRoute>} />
+        <Route path="/refugio/categorias" element={<ProtectedRoute allowedRoles={["admin_refugio"]}><ShelterCategoriesPage /></ProtectedRoute>} />
       </Routes>
     </div>
   );
 }
 
 export default function App() {
+  const initializeAuth = useAuthStore((state) => state.initialize);
+
+  useEffect(() => {
+    void initializeAuth();
+  }, [initializeAuth]);
+
   return (
     <BrowserRouter>
       <AnimatedRoutes />

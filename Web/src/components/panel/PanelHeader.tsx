@@ -1,5 +1,5 @@
-import { Link, useNavigate, useLocation } from "react-router-dom";
-import { useAuth } from "@/context/AuthContext";
+import { Link, useNavigate } from "react-router-dom";
+import { useAuthStore } from "@/store/useAuthStore";
 
 function PawMark() {
   return (
@@ -18,21 +18,22 @@ function PawMark() {
 /* Barra superior de las pantallas con sesión iniciada del panel web (incluye cerrar sesión, RF-06). */
 export default function PanelHeader({ userLabel }: { userLabel?: string }) {
   const navigate = useNavigate();
-  const location = useLocation();
-  const { signOut, profile, shelter } = useAuth();
+  const { user, refugio, signOut } = useAuthStore();
 
-  const label =
+  const displayLabel =
     userLabel ||
-    (profile?.rol === "super_admin"
-      ? profile?.nombre
-        ? `Super Admin · ${profile.nombre}`
-        : "Super Admin"
-      : shelter?.nombre
-        ? `${shelter.nombre} · ${profile?.nombre || shelter.nombre_responsable}`
-        : profile?.nombre || "Usuario");
+    (user
+      ? user.rol === "super_admin"
+        ? `Super Admin · ${user.nombre}`
+        : user.rol === "admin_refugio"
+          ? `Admin · ${refugio?.nombre || user.nombre}`
+          : user.rol === "representante"
+            ? `Representante · ${refugio?.nombre || user.nombre}`
+            : user.nombre
+      : undefined);
 
   async function logout() {
-    const isSuperAdmin = location.pathname.startsWith("/admin");
+    const isSuperAdmin = user?.rol === "super_admin";
     await signOut();
     navigate(isSuperAdmin ? "/acceso-interno" : "/login", { replace: true });
   }
@@ -44,13 +45,13 @@ export default function PanelHeader({ userLabel }: { userLabel?: string }) {
         <span className="font-heading text-2xl font-bold">PetMatch</span>
       </Link>
       <div className="flex items-center gap-4">
-        {label && (
-          <span className="hidden text-sm font-bold text-ink/70 sm:block">{label}</span>
+        {displayLabel && (
+          <span className="hidden text-sm font-bold text-ink/70 sm:block">{displayLabel}</span>
         )}
         <button
           type="button"
           onClick={logout}
-          className="rounded-full bg-white/60 px-5 py-2.5 text-sm font-extrabold transition-colors hover:bg-white cursor-pointer"
+          className="rounded-full bg-white/60 px-5 py-2.5 text-sm font-extrabold transition-colors hover:bg-white"
         >
           Cerrar sesión
         </button>

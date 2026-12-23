@@ -1,102 +1,61 @@
-import { useEffect, useState } from "react";
+import { useMemo, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import SuperAdminLayout from "@/components/panel/SuperAdminLayout";
-import { supabase } from "@/lib/supabase";
-import { DONATION_STATUS_LABEL, DONATION_TYPE_LABEL, mapEnumLabel } from "@/lib/mappers";
-import type { DonationStatus, DonationType } from "@/lib/types";
+import { fetchSuperAdminDonations } from "@/services/superadmin.service";
+import type { EstadoDonacion, TipoDonacion } from "@/types/database";
 
 const dateFormat = new Intl.DateTimeFormat("es-MX", { day: "numeric", month: "short", year: "numeric" });
 const moneyFormat = new Intl.NumberFormat("es-MX", { style: "currency", currency: "MXN" });
 
-const STATUS_BADGE: Record<DonationStatus, string> = {
-  exitosa: "bg-accent",
-  pendiente: "bg-white",
-  fallida: "bg-ink text-background",
+const TYPE_LABEL: Record<TipoDonacion, string> = {
+  unica: "Única",
+  mensual: "Mensual",
+  post_adopcion: "Post-adopción",
+};
+
+const STATUS_BADGE: Record<EstadoDonacion, { label: string; className: string }> = {
+  exitosa: { label: "Exitosa", className: "bg-accent" },
+  pendiente: { label: "Pendiente", className: "bg-white" },
+  fallida: { label: "Fallida", className: "bg-ink text-background" },
 };
 
 const selectClass =
   "w-full rounded-2xl border-2 border-transparent bg-white px-4 py-3 font-semibold text-ink shadow-sm outline-none transition-colors focus:border-ink";
 
-interface DonationRow {
-  id: string;
-  refugio_id: string;
-  tipo: DonationType;
-  monto: number;
-  estado: DonationStatus;
-  motivo_fallo: string | null;
-  confirmada_en: string | null;
-  creado_en: string;
-  refugio: { nombre: string } | { nombre: string }[] | null;
-  donante: { nombre: string } | { nombre: string }[] | null;
-}
-
-interface ShelterOption {
-  id: string;
-  nombre: string;
-}
-
-function getRelName(rel: { nombre: string } | { nombre: string }[] | null): string {
-  const item = Array.isArray(rel) ? rel[0] : rel;
-  return item?.nombre || "—";
-}
-
 export default function DonationsPage() {
-  // Filtros de RF-19 / RF-55: por refugio, tipo y estado.
-  const [donations, setDonations] = useState<DonationRow[]>([]);
-  const [shelters, setShelters] = useState<ShelterOption[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [shelterId, setShelterId] = useState("");
-  const [type, setType] = useState<"" | DonationType>("");
-  const [status, setStatus] = useState<"" | DonationStatus>("");
+  // Filtros de RF-19: por refugio y por estado.
+  const [shelter, setShelter] = useState("");
+  const [status, setStatus] = useState<"" | EstadoDonacion>("");
 
-  useEffect(() => {
-    let active = true;
+  const {
+    data: donations = [],
+    isLoading,
+    isError,
+    error,
+    refetch,
+  } = useQuery({
+    queryKey: ["superadmin", "donations"],
+    queryFn: fetchSuperAdminDonations,
+  });
 
-    async function loadDonations() {
-      setLoading(true);
-      setError(null);
-      try {
-        const [donRes, refRes] = await Promise.all([
-          supabase
-            .from("donaciones")
-            .select(
-              "id, refugio_id, tipo, monto, estado, motivo_fallo, confirmada_en, creado_en, refugio:refugios(nombre), donante:perfiles!donante_id(nombre)",
-            )
-            .order("creado_en", { ascending: false }),
-          supabase.from("refugios").select("id, nombre").order("nombre", { ascending: true }),
-        ]);
+  const shelterNames = useMemo(
+    () =>
+      [...new Set(donations.map((d) => d.shelterName))].sort((a, b) => a.localeCompare(b, "es")),
+    [donations]
+  );
 
-        if (!active) return;
-        if (donRes.error) throw donRes.error;
-        if (refRes.error) throw refRes.error;
-
-        setDonations((donRes.data ?? []) as DonationRow[]);
-        setShelters((refRes.data ?? []) as ShelterOption[]);
-      } catch (err) {
-        if (!active) return;
-        setError(err instanceof Error ? err.message : "No pudimos cargar las donaciones.");
-      } finally {
-        if (active) setLoading(false);
-      }
-    }
-
-    void loadDonations();
-    return () => {
-      active = false;
-    };
-  }, []);
-
-  const visible = donations.filter(
-    (d) =>
-      (!shelterId || d.refugio_id === shelterId) &&
-      (!type || d.tipo === type) &&
-      (!status || d.estado === status),
+  const visible = useMemo(
+    () =>
+      donations
+        .filter((d) => (!shelter || d.shelterName === shelter) && (!status || d.estado === status))
+        .sort((a, b) => new Date(b.creado_en).getTime() - new Date(a.creado_en).getTime()),
+    [donations, shelter, status]
   );
 
   const total = visible
     .filter((d) => d.estado === "exitosa")
-    .reduce((sum, d) => sum + Number(d.monto), 0);
-  const hasFilters = shelterId !== "" || type !== "" || status !== "";
+    .reduce((sum, d) => sum + d.monto, 0);
+  const hasFilters = shelter !== "" || status !== "";
 
   return (
     <SuperAdminLayout>
@@ -128,7 +87,7 @@ export default function DonationsPage() {
       <form
         aria-label="Filtros de donaciones"
         onSubmit={(event) => event.preventDefault()}
-        className="mt-8 grid gap-4 sm:grid-cols-2 lg:grid-cols-[1fr_1fr_1fr_auto] lg:items-end"
+        className="mt-8 grid gap-4 sm:grid-cols-[1fr_1fr_auto] sm:items-end"
       >
         <div>
           <label htmlFor="filter-shelter" className="mb-2 block text-sm font-extrabold">
@@ -136,32 +95,14 @@ export default function DonationsPage() {
           </label>
           <select
             id="filter-shelter"
-            value={shelterId}
-            onChange={(event) => setShelterId(event.target.value)}
+            value={shelter}
+            onChange={(event) => setShelter(event.target.value)}
             className={selectClass}
           >
             <option value="">Todos los refugios</option>
-            {shelters.map((s) => (
-              <option key={s.id} value={s.id}>
-                {s.nombre}
-              </option>
-            ))}
-          </select>
-        </div>
-        <div>
-          <label htmlFor="filter-type" className="mb-2 block text-sm font-extrabold">
-            Tipo
-          </label>
-          <select
-            id="filter-type"
-            value={type}
-            onChange={(event) => setType(event.target.value as "" | DonationType)}
-            className={selectClass}
-          >
-            <option value="">Todos los tipos</option>
-            {(Object.keys(DONATION_TYPE_LABEL) as DonationType[]).map((key) => (
-              <option key={key} value={key}>
-                {DONATION_TYPE_LABEL[key]}
+            {shelterNames.map((name) => (
+              <option key={name} value={name}>
+                {name}
               </option>
             ))}
           </select>
@@ -173,23 +114,20 @@ export default function DonationsPage() {
           <select
             id="filter-status"
             value={status}
-            onChange={(event) => setStatus(event.target.value as "" | DonationStatus)}
+            onChange={(event) => setStatus(event.target.value as "" | EstadoDonacion)}
             className={selectClass}
           >
             <option value="">Todos los estados</option>
-            {(Object.keys(DONATION_STATUS_LABEL) as DonationStatus[]).map((key) => (
-              <option key={key} value={key}>
-                {DONATION_STATUS_LABEL[key]}
-              </option>
-            ))}
+            <option value="exitosa">Exitosa</option>
+            <option value="pendiente">Pendiente</option>
+            <option value="fallida">Fallida</option>
           </select>
         </div>
         <button
           type="button"
           disabled={!hasFilters}
           onClick={() => {
-            setShelterId("");
-            setType("");
+            setShelter("");
             setStatus("");
           }}
           className="rounded-full border-2 border-ink/80 px-5 py-3 text-sm font-extrabold transition hover:bg-white/60 disabled:cursor-not-allowed disabled:opacity-40"
@@ -198,29 +136,35 @@ export default function DonationsPage() {
         </button>
       </form>
 
-      {error && (
-        <p role="alert" className="mt-4 rounded-2xl bg-ink px-5 py-3 text-sm font-bold text-background">
-          {error}
-        </p>
-      )}
-
       <p role="status" className="mt-4 text-sm font-bold text-ink/70">
-        {loading
-          ? "Cargando donaciones..."
-          : visible.length === 1
-            ? "1 donación"
-            : `${visible.length} donaciones`}
+        {visible.length === 1 ? "1 donación" : `${visible.length} donaciones`}
       </p>
 
       <section
         aria-label="Lista de donaciones"
         className="anim-fade-up mt-3 rounded-[2rem] bg-white/70 p-4 shadow-soft backdrop-blur sm:p-6"
       >
-        {loading ? (
-          <p className="px-4 py-12 text-center font-semibold text-ink/70">Cargando donaciones...</p>
+        {isLoading ? (
+          <div className="flex flex-col items-center gap-3 px-4 py-14 text-center">
+            <div className="size-10 animate-spin rounded-full border-4 border-ink/20 border-t-ink" />
+            <p className="text-sm font-bold text-ink/70">Cargando donaciones...</p>
+          </div>
+        ) : isError ? (
+          <div role="alert" className="px-4 py-12 text-center">
+            <p className="font-bold text-ink">
+              ⚠ {error instanceof Error ? error.message : "No se pudieron cargar las donaciones."}
+            </p>
+            <button
+              type="button"
+              onClick={() => void refetch()}
+              className="mt-4 rounded-full border-2 border-ink/80 px-5 py-2.5 text-sm font-extrabold transition hover:bg-white"
+            >
+              Reintentar
+            </button>
+          </div>
         ) : visible.length === 0 ? (
           <p className="px-4 py-12 text-center font-semibold text-ink/70">
-            No hay donaciones con estos filtros. Prueba con otro refugio, tipo o estado.
+            No hay donaciones con estos filtros. Prueba con otro refugio o estado.
           </p>
         ) : (
           <>
@@ -242,17 +186,17 @@ export default function DonationsPage() {
                   return (
                     <tr key={d.id} className="border-t border-ink/10">
                       <th scope="row" className="px-4 py-4 font-heading text-base font-bold">
-                        {getRelName(d.refugio)}
+                        {d.shelterName}
                       </th>
-                      <td className="px-4 py-4 font-semibold text-ink/80">{getRelName(d.donante)}</td>
-                      <td className="px-4 py-4 font-semibold text-ink/80">{dateFormat.format(new Date(dateValue))}</td>
+                      <td className="px-4 py-4 font-semibold text-ink/80">{d.donorName}</td>
                       <td className="px-4 py-4 font-semibold text-ink/80">
-                        {mapEnumLabel(DONATION_TYPE_LABEL, d.tipo)}
+                        {dateFormat.format(new Date(dateValue))}
                       </td>
-                      <td className="px-4 py-4 text-right font-extrabold">{moneyFormat.format(Number(d.monto))}</td>
+                      <td className="px-4 py-4 font-semibold text-ink/80">{TYPE_LABEL[d.tipo]}</td>
+                      <td className="px-4 py-4 text-right font-extrabold">{moneyFormat.format(d.monto)}</td>
                       <td className="px-4 py-4">
-                        <span className={`inline-flex rounded-full px-3 py-1 text-sm font-extrabold ${STATUS_BADGE[d.estado]}`}>
-                          {mapEnumLabel(DONATION_STATUS_LABEL, d.estado)}
+                        <span className={`inline-flex rounded-full px-3 py-1 text-sm font-extrabold ${STATUS_BADGE[d.estado].className}`}>
+                          {STATUS_BADGE[d.estado].label}
                         </span>
                       </td>
                     </tr>
@@ -267,16 +211,18 @@ export default function DonationsPage() {
                 return (
                   <li key={d.id} className="rounded-2xl bg-white p-5">
                     <div className="flex items-start justify-between gap-3">
-                      <p className="font-heading text-lg font-bold">{getRelName(d.refugio)}</p>
-                      <span className={`shrink-0 rounded-full px-3 py-1 text-xs font-extrabold ${STATUS_BADGE[d.estado]}`}>
-                        {mapEnumLabel(DONATION_STATUS_LABEL, d.estado)}
+                      <p className="font-heading text-lg font-bold">{d.shelterName}</p>
+                      <span className={`shrink-0 rounded-full px-3 py-1 text-xs font-extrabold ${STATUS_BADGE[d.estado].className}`}>
+                        {STATUS_BADGE[d.estado].label}
                       </span>
                     </div>
-                    <p className="mt-1 font-heading text-2xl font-bold">{moneyFormat.format(Number(d.monto))}</p>
+                    <p className="mt-1 font-heading text-2xl font-bold">{moneyFormat.format(d.monto)}</p>
                     <p className="mt-1 text-sm font-semibold text-ink/70">
-                      {getRelName(d.donante)} · {mapEnumLabel(DONATION_TYPE_LABEL, d.tipo)}
+                      {d.donorName} · {TYPE_LABEL[d.tipo]}
                     </p>
-                    <p className="mt-0.5 text-sm text-ink/60">{dateFormat.format(new Date(dateValue))}</p>
+                    <p className="mt-0.5 text-sm text-ink/60">
+                      {dateFormat.format(new Date(dateValue))}
+                    </p>
                   </li>
                 );
               })}

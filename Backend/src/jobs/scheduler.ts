@@ -1,6 +1,7 @@
 import cron from "node-cron";
 import { supabaseAdmin } from "../config/supabase";
 import { dispatchPendingNotifications } from "../services/notificationDispatcher.service";
+import type { ScheduledTaskStats } from "../types/database";
 
 let isDispatcherRunning = false;
 let isMaintenanceRunning = false;
@@ -36,7 +37,7 @@ export function startScheduler(): void {
       if (error) {
         console.error("❌ Error en ejecutar_tareas_programadas:", error.message);
       } else if (data && Array.isArray(data) && data.length > 0) {
-        const stats = data[0];
+        const stats = data[0] as ScheduledTaskStats;
         const total =
           (stats.hitos_disponibles ?? 0) +
           (stats.recordatorios_hito ?? 0) +
@@ -56,3 +57,4 @@ export function startScheduler(): void {
 
   console.log("⏰ Programador de tareas (Cron) iniciado correctamente.");
 }
+

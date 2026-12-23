@@ -3,8 +3,8 @@ import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
 import { Link, useNavigate } from "react-router-dom";
-import { useAuth } from "@/context/AuthContext";
-import { supabase } from "@/lib/supabase";
+import { supabase } from "@/lib/supabaseClient";
+import { useAuthStore } from "@/store/useAuthStore";
 
 const loginSchema = z.object({
   email: z
@@ -21,14 +21,10 @@ const inputClass =
   "w-full rounded-2xl border-2 bg-white px-5 py-3.5 font-semibold text-ink shadow-sm outline-none transition-colors placeholder:font-normal placeholder:text-ink/40 focus:border-ink";
 
 export default function LoginForm() {
+  const navigate = useNavigate();
   const [showPassword, setShowPassword] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
-  const [unconfirmedEmail, setUnconfirmedEmail] = useState<string | null>(null);
-  const [resending, setResending] = useState(false);
-  const [resentNotice, setResentNotice] = useState<string | null>(null);
-  const [submitting, setSubmitting] = useState(false);
-  const { signIn, signOut } = useAuth();
-  const navigate = useNavigate();
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
   const {
     register,
@@ -41,88 +37,80 @@ export default function LoginForm() {
 
   async function onSubmit(values: LoginValues) {
     setAuthError(null);
-    setUnconfirmedEmail(null);
-    setResentNotice(null);
-    setSubmitting(true);
+    setIsSubmitting(true);
+
     try {
-      const res = await signIn(values.email, values.password);
-      if (res.error) {
-        if (/email not confirmed/i.test(res.error)) {
-          setUnconfirmedEmail(values.email.trim());
-          setAuthError("Tu correo electrónico aún no está confirmado. Revisa tu bandeja o solicita un nuevo enlace.");
-          return;
-        }
-        setAuthError("Correo o contraseña incorrectos.");
+      const { data, error } = await supabase.auth.signInWithPassword({
+        email: values.email,
+        password: values.password,
+      });
+
+      if (error || !data.user) {
+        setAuthError("Correo o contraseña incorrectos. Verifica tus datos e inténtalo de nuevo.");
         return;
       }
 
-      if (res.role === "super_admin") {
+      await useAuthStore.getState().refreshContext(data.session);
+      const authUser = useAuthStore.getState().user;
+
+      if (!authUser) {
+        setAuthError("No se pudo obtener el perfil de la cuenta.");
+        return;
+      }
+
+      // RF-04: Los adoptantes solo operan en app móvil
+      if (authUser.rol === "adoptante") {
+        await useAuthStore.getState().signOut();
+        setAuthError(
+          "Las cuentas de adoptante solo operan en la aplicación móvil de PetMatch para Android."
+        );
+        return;
+      }
+
+      // RN-08: Validación de correo confirmado
+      if (!authUser.emailConfirmed) {
+        navigate("/confirmar-correo?estado=pendiente", { replace: true });
+        return;
+      }
+
+      // Redirección según rol (RF-07)
+      if (authUser.rol === "super_admin") {
         navigate("/admin/inicio", { replace: true });
-      } else if (res.role === "admin_refugio") {
+      } else if (authUser.rol === "admin_refugio") {
         navigate("/refugio/inicio", { replace: true });
-      } else if (res.role === "representante") {
+      } else if (authUser.rol === "representante") {
         navigate("/mi-solicitud", { replace: true });
       } else {
-        await signOut();
-        setAuthError("Este panel es exclusivo para refugios y administradores.");
+        navigate("/", { replace: true });
       }
     } catch {
-      setAuthError("Error al iniciar sesión.");
+      setAuthError("Ocurrió un error inesperado al intentar iniciar sesión. Inténtalo de nuevo.");
     } finally {
-      setSubmitting(false);
-    }
-  }
-
-  async function handleResendConfirmation() {
-    if (!unconfirmedEmail) return;
-    setResending(true);
-    setResentNotice(null);
-    try {
-      const { error } = await supabase.auth.resend({
-        type: "signup",
-        email: unconfirmedEmail,
-        options: {
-          emailRedirectTo: `${window.location.origin}/confirmar-correo`,
-        },
-      });
-      if (error) throw error;
-      setResentNotice(`Enviamos un nuevo enlace de confirmación a ${unconfirmedEmail}.`);
-    } catch {
-      setResentNotice("No se pudo reenviar el enlace en este momento. Intenta de nuevo en unos minutos.");
-    } finally {
-      setResending(false);
+      setIsSubmitting(false);
     }
   }
 
   return (
     <div>
-      <p className="eyebrow text-ink/70">Panel web</p>
-      <h1 className="mt-3 font-heading text-4xl font-bold tracking-tight sm:text-5xl">
+      <p style={{ animationDelay: "150ms" }} className="anim-fade-up eyebrow text-ink/70">Panel web</p>
+      <h1 style={{ animationDelay: "230ms" }} className="anim-fade-up mt-3 font-heading text-4xl font-bold tracking-tight sm:text-5xl">
         Iniciar sesión
       </h1>
-      <p className="mt-3 text-base leading-7 text-ink/70">
+      <p style={{ animationDelay: "310ms" }} className="anim-fade-up mt-3 text-base leading-7 text-ink/70">
         Escribe tu correo y tu contraseña para entrar a tu panel.
       </p>
 
-      {authError && (
-        <div role="alert" className="mt-6 space-y-3 rounded-2xl border-2 border-ink/80 bg-white p-4 font-bold text-ink">
-          <p>⚠ {authError}</p>
-          {unconfirmedEmail && (
-            <button
-              type="button"
-              disabled={resending}
-              onClick={handleResendConfirmation}
-              className="rounded-full bg-ink px-4 py-2 text-xs font-extrabold text-background transition hover:bg-ink/85 disabled:opacity-50"
-            >
-              {resending ? "Reenviando..." : "Reenviar correo de confirmación"}
-            </button>
-          )}
-          {resentNotice && <p className="text-xs font-semibold text-ink/80">{resentNotice}</p>}
-        </div>
-      )}
-
       <form onSubmit={handleSubmit(onSubmit)} noValidate className="mt-8 space-y-5">
-        <div>
+        {authError && (
+          <p
+            role="alert"
+            className="anim-error rounded-2xl border-2 border-ink/80 bg-white px-5 py-3.5 text-sm font-bold text-ink"
+          >
+            ⚠ {authError}
+          </p>
+        )}
+
+        <div style={{ animationDelay: "400ms" }} className="anim-fade-up">
           <label htmlFor="email" className="mb-2 block text-sm font-extrabold">
             Correo electrónico
           </label>
@@ -131,15 +119,19 @@ export default function LoginForm() {
             type="email"
             autoComplete="email"
             placeholder="nombre@correo.com"
+            aria-invalid={errors.email ? true : undefined}
+            aria-describedby={errors.email ? "email-error" : undefined}
             className={`${inputClass} ${errors.email ? "border-ink" : "border-transparent"}`}
             {...register("email")}
           />
           {errors.email && (
-            <p className="mt-2 text-sm font-bold">⚠ {errors.email.message}</p>
+            <p id="email-error" className="anim-error mt-2 text-sm font-bold">
+              ⚠ {errors.email.message}
+            </p>
           )}
         </div>
 
-        <div>
+        <div style={{ animationDelay: "480ms" }} className="anim-fade-up">
           <label htmlFor="password" className="mb-2 block text-sm font-extrabold">
             Contraseña
           </label>
@@ -149,23 +141,28 @@ export default function LoginForm() {
               type={showPassword ? "text" : "password"}
               autoComplete="current-password"
               placeholder="Tu contraseña"
+              aria-invalid={errors.password ? true : undefined}
+              aria-describedby={errors.password ? "password-error" : undefined}
               className={`${inputClass} pr-24 ${errors.password ? "border-ink" : "border-transparent"}`}
               {...register("password")}
             />
             <button
               type="button"
-              onClick={() => setShowPassword((v) => !v)}
+              onClick={() => setShowPassword((value) => !value)}
+              aria-pressed={showPassword}
               className="absolute inset-y-0 right-0 rounded-r-2xl px-5 text-sm font-extrabold text-ink/70 hover:text-ink"
             >
               {showPassword ? "Ocultar" : "Mostrar"}
             </button>
           </div>
           {errors.password && (
-            <p className="mt-2 text-sm font-bold">⚠ {errors.password.message}</p>
+            <p id="password-error" className="anim-error mt-2 text-sm font-bold">
+              ⚠ {errors.password.message}
+            </p>
           )}
         </div>
 
-        <div className="text-right">
+        <div style={{ animationDelay: "550ms" }} className="anim-fade-up text-right">
           <Link
             to="/olvide-contrasena"
             className="text-sm font-extrabold text-ink underline underline-offset-4 hover:text-ink/70"
@@ -176,18 +173,27 @@ export default function LoginForm() {
 
         <button
           type="submit"
-          disabled={submitting}
-          className="flex w-full items-center justify-center rounded-full bg-ink px-6 py-4 font-extrabold text-background transition hover:bg-ink/85 disabled:opacity-50"
+          disabled={isSubmitting}
+          style={{ animationDelay: "620ms" }}
+          className="anim-fade-up flex w-full items-center justify-center rounded-full bg-ink px-6 py-4 font-extrabold text-background transition hover:-translate-y-0.5 hover:bg-ink/85 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-60"
         >
-          {submitting ? "Entrando..." : "Iniciar sesión"}
+          {isSubmitting ? "Iniciando sesión..." : "Iniciar sesión"}
         </button>
       </form>
 
-      <p className="mt-8 border-t border-ink/20 pt-6 text-sm leading-6 text-ink/80">
+      <p style={{ animationDelay: "700ms" }} className="anim-fade-up mt-8 border-t border-ink/20 pt-6 text-sm leading-6 text-ink/80">
         ¿Aún no tienes tu refugio en PetMatch?{" "}
-        <Link to="/registro-refugio" className="font-extrabold text-ink underline underline-offset-4">
+        <Link
+          to="/registro-refugio"
+          className="font-extrabold text-ink underline underline-offset-4 hover:text-ink/70"
+        >
           Regístralo aquí
-        </Link>.
+        </Link>
+        .
+      </p>
+      <p style={{ animationDelay: "780ms" }} className="anim-fade-up mt-4 text-sm leading-6 text-ink/70">
+        ¿Eres adoptante? Usa la app móvil de PetMatch para Android. Este panel web es solo para
+        refugios y administradores.
       </p>
     </div>
   );

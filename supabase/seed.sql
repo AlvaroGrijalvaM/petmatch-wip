@@ -50,9 +50,6 @@ declare
   a_ana_tigre  uuid := '40000000-0000-0000-0000-000000000001';
   v_hito_90    uuid;
 
-  v_snap_ana jsonb := '{"espacio":"medio","horas_en_casa":4,"experiencia":"basica","compromiso":"medio","hay_ninos":true,"tiene_otras_mascotas":false}'::jsonb;
-  v_snap_car jsonb := '{"espacio":"amplio","horas_en_casa":8,"experiencia":"amplia","compromiso":"alto","hay_ninos":false,"tiene_otras_mascotas":true}'::jsonb;
-
   u_rec record;
 begin
   -- 1. Cuentas en auth.users + auth.identities (el trigger crea perfiles)
@@ -126,10 +123,13 @@ begin
     (r_huellitas, 'foto',                  r_huellitas || '/instalacion3.jpg','instalacion3.jpg','image/jpeg',    430000);
 
   -- 3. Dos adoptantes con perfiles distintos (RNF-32)
-  insert into public.perfiles_compatibilidad (adoptante_id, espacio, horas_en_casa, experiencia, compromiso, hay_ninos, tiene_otras_mascotas)
+  insert into public.perfiles_compatibilidad (
+    adoptante_id, espacio, horas_en_casa, experiencia, compromiso, hay_ninos, tiene_otras_mascotas,
+    tipo_vivienda, personas_hogar, calle_numero, colonia, ciudad, codigo_postal
+  )
   values
-    (u_ana,    'medio',  4, 'basica', 'medio', true,  false),
-    (u_carlos, 'amplio', 8, 'amplia', 'alto',  false, true);
+    (u_ana,    'medio',  4, 'basica', 'medio', true,  false, 'casa', 3, 'Calle Álamo 123', 'Centro', 'San Luis Río Colorado', '83400'),
+    (u_carlos, 'amplio', 8, 'amplia', 'alto',  false, true,  'casa', 1, 'Av. Sonora 88', 'Burócrata', 'San Luis Río Colorado', '83400');
 
   -- 4. Doce mascotas con requisitos completos (RNF-32)
   --    Refugio Esperanza (suspendido) debe estar temporalmente activo para pasar el trigger de alta,
@@ -175,24 +175,28 @@ begin
       motivo_estado = 'Documentación de domicilio vencida; en espera de actualización.'
   where id = r_esperanza;
 
-  -- 5. Solicitudes, entrevista previa realizada, contrato, adopción entregada hace 90 días y entrevistas
+  -- 5. Solicitudes, entrevista previa realizada, contrato, adopción entregada hace 90 días y entrevistas (RNF-32)
   insert into public.solicitudes_adopcion (
-    id, mascota_id, adoptante_id, refugio_id, motivo_adopcion, tipo_vivienda,
-    personas_hogar, direccion_domicilio, acepta_seguimiento, perfil_snapshot
+    id, mascota_id, adoptante_id, refugio_id, motivo_adopcion, acepta_seguimiento
   ) values
-    (s_ana_luna,    m_luna,  u_ana,    r_sol, 'Queremos darle un hogar amoroso a Luna.',   'Casa', 3, 'Calle Álamo 123, Col. Centro, SLRC', true, v_snap_ana),
-    (s_carlos_thor, m_thor,  u_carlos, r_sol, 'Tengo patio amplio y corro diario.',       'Casa', 1, 'Av. Sonora 88, Col. Burócrata, SLRC', true, v_snap_car),
-    (s_ana_tigre,   m_tigre, u_ana,    r_sol, 'Buscamos un gato tranquilo para la casa.',  'Casa', 3, 'Calle Álamo 123, Col. Centro, SLRC', true, v_snap_ana);
+    (s_ana_luna,    m_luna,  u_ana,    r_sol, 'Queremos darle un hogar amoroso a Luna.',   true),
+    (s_carlos_thor, m_thor,  u_carlos, r_sol, 'Tengo patio amplio y corro diario.',       true),
+    (s_ana_tigre,   m_tigre, u_ana,    r_sol, 'Buscamos un gato tranquilo para la casa.',  true);
+
+  -- Entrevista previa con resultado 'no_asistio' para Carlos por Thor (RNF-32)
+  insert into public.entrevistas (
+    tipo, solicitud_id, refugio_id, adoptante_id, direccion_domicilio, fecha_hora, estado, agendada_por
+  ) values (
+    'adopcion', s_carlos_thor, r_sol, u_carlos, 'Av. Sonora 88, Col. Burócrata, SLRC, C.P. 83400',
+    ((v_hoy - 5)::timestamp + time '16:00') at time zone 'America/Hermosillo',
+    'no_asistio', u_sol
+  );
 
   -- Registrar entrevista previa realizada favorable para Tigre (RN-19)
-  update public.solicitudes_adopcion
-  set estado = 'entrevista_programada'
-  where id = s_ana_tigre;
-
   insert into public.entrevistas (
     tipo, solicitud_id, refugio_id, adoptante_id, direccion_domicilio, fecha_hora, estado, valoracion, observaciones, agendada_por
   ) values (
-    'adopcion', s_ana_tigre, r_sol, u_ana, 'Calle Álamo 123, Col. Centro, SLRC',
+    'adopcion', s_ana_tigre, r_sol, u_ana, 'Calle Álamo 123, Col. Centro, SLRC, C.P. 83400',
     ((v_hoy - 95)::timestamp + time '10:00') at time zone 'America/Hermosillo',
     'realizada', 'favorable', 'Excelente espacio y ambiente familiar para Tigre.', u_sol
   );
@@ -240,14 +244,14 @@ begin
 
   insert into public.entrevistas (tipo, solicitud_id, refugio_id, adoptante_id, direccion_domicilio, fecha_hora, agendada_por)
   values (
-    'adopcion', s_ana_luna, r_sol, u_ana, 'Calle Álamo 123, Col. Centro, SLRC',
+    'adopcion', s_ana_luna, r_sol, u_ana, 'Calle Álamo 123, Col. Centro, SLRC, C.P. 83400',
     ((v_hoy + 1)::timestamp + time '17:00') at time zone 'America/Hermosillo',
     u_sol
   );
 
   insert into public.entrevistas (tipo, solicitud_id, hito_id, refugio_id, adoptante_id, direccion_domicilio, fecha_hora, agendada_por)
   values (
-    'hito', s_ana_tigre, v_hito_90, r_sol, u_ana, 'Calle Álamo 123, Col. Centro, SLRC',
+    'hito', s_ana_tigre, v_hito_90, r_sol, u_ana, 'Calle Álamo 123, Col. Centro, SLRC, C.P. 83400',
     ((v_hoy + 3)::timestamp + time '11:00') at time zone 'America/Hermosillo',
     u_sol
   );

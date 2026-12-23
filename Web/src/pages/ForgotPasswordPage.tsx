@@ -6,7 +6,7 @@ import { Link } from "react-router-dom";
 import AuthLayout from "@/components/auth/AuthLayout";
 import StatusMessage from "@/components/auth/StatusMessage";
 import { inputClass, linkClass, primaryButtonClass, secondaryButtonClass } from "@/components/auth/styles";
-import { supabase } from "@/lib/supabase";
+import { supabase } from "@/lib/supabaseClient";
 
 const forgotSchema = z.object({
   email: z
@@ -20,7 +20,7 @@ type ForgotValues = z.infer<typeof forgotSchema>;
 
 export default function ForgotPasswordPage() {
   const [sentTo, setSentTo] = useState<string | null>(null);
-  const [submitting, setSubmitting] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
   const {
     register,
@@ -33,15 +33,14 @@ export default function ForgotPasswordPage() {
   });
 
   async function onSubmit(values: ForgotValues) {
-    setSubmitting(true);
+    setIsSubmitting(true);
     try {
-      await supabase.auth.resetPasswordForEmail(values.email.trim(), {
+      await supabase.auth.resetPasswordForEmail(values.email, {
         redirectTo: `${window.location.origin}/nueva-contrasena`,
       });
-    } catch (err) {
-      console.error("Error enviando recuperación:", err);
     } finally {
-      setSubmitting(false);
+      // RF-05 / RNF-19: El mensaje es idéntico exista o no la cuenta para no revelar correos registrados.
+      setIsSubmitting(false);
       setSentTo(values.email);
     }
   }
@@ -127,11 +126,11 @@ export default function ForgotPasswordPage() {
 
             <button
               type="submit"
-              disabled={submitting}
+              disabled={isSubmitting}
               style={{ animationDelay: "440ms" }}
-              className={`anim-fade-up ${primaryButtonClass} disabled:opacity-50`}
+              className={`anim-fade-up ${primaryButtonClass} disabled:cursor-not-allowed disabled:opacity-60`}
             >
-              {submitting ? "Enviando enlace..." : "Enviar enlace"}
+              {isSubmitting ? "Enviando..." : "Enviar enlace"}
             </button>
           </form>
 

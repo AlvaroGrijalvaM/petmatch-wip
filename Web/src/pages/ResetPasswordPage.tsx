@@ -7,7 +7,7 @@ import AuthLayout from "@/components/auth/AuthLayout";
 import PasswordField from "@/components/auth/PasswordField";
 import StatusMessage from "@/components/auth/StatusMessage";
 import { primaryButtonClass, linkClass, secondaryButtonClass } from "@/components/auth/styles";
-import { supabase } from "@/lib/supabase";
+import { supabase } from "@/lib/supabaseClient";
 
 const resetSchema = z
   .object({
@@ -34,48 +34,70 @@ const iconProps = {
 
 export default function ResetPasswordPage() {
   const [params] = useSearchParams();
-  const hash = typeof window !== "undefined" ? window.location.hash : "";
-  const isUrlExpired =
-    params.get("estado") === "vencido" ||
-    params.get("error") !== null ||
-    hash.includes("error_code=otp_expired") ||
-    hash.includes("error=");
-
-  const hasRecoveryParam =
-    hash.includes("type=recovery") ||
-    hash.includes("access_token=") ||
-    params.get("code") !== null ||
-    params.get("token_hash") !== null;
-
-  const [linkInvalid, setLinkInvalid] = useState(isUrlExpired);
+  const [checkingLink, setCheckingLink] = useState(true);
+  const [linkInvalid, setLinkInvalid] = useState(params.get("estado") === "vencido");
   const [done, setDone] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
-  const [submitting, setSubmitting] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
   useEffect(() => {
     let active = true;
 
-    const {
-      data: { subscription },
-    } = supabase.auth.onAuthStateChange((event) => {
-      if (!active) return;
-      if (event === "PASSWORD_RECOVERY") {
-        setLinkInvalid(false);
-      }
-    });
-
-    supabase.auth.getSession().then(({ data }) => {
-      if (!active) return;
-      if (!isUrlExpired && !data.session && !hasRecoveryParam) {
+    async function validateRecoveryLink() {
+      if (params.get("estado") === "vencido") {
         setLinkInvalid(true);
+        setCheckingLink(false);
+        return;
       }
-    });
+
+      const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ""));
+      if (hashParams.get("error") || hashParams.get("error_code")) {
+        if (active) {
+          setLinkInvalid(true);
+          setCheckingLink(false);
+        }
+        return;
+      }
+
+      const tokenHash = params.get("token_hash");
+      const type = params.get("type");
+      const code = params.get("code");
+
+      try {
+        if (tokenHash && type === "recovery") {
+          const { error } = await supabase.auth.verifyOtp({
+            token_hash: tokenHash,
+            type: "recovery",
+          });
+          if (error) {
+            if (active) setLinkInvalid(true);
+            return;
+          }
+        } else if (code) {
+          const { error } = await supabase.auth.exchangeCodeForSession(code);
+          if (error) {
+            if (active) setLinkInvalid(true);
+            return;
+          }
+        }
+
+        const { data } = await supabase.auth.getSession();
+        if (!data.session && active) {
+          setLinkInvalid(true);
+        }
+      } catch {
+        if (active) setLinkInvalid(true);
+      } finally {
+        if (active) setCheckingLink(false);
+      }
+    }
+
+    void validateRecoveryLink();
 
     return () => {
       active = false;
-      subscription.unsubscribe();
     };
-  }, [isUrlExpired, hasRecoveryParam]);
+  }, [params]);
 
   const {
     register,
@@ -87,30 +109,41 @@ export default function ResetPasswordPage() {
   });
 
   async function onSubmit(values: ResetValues) {
-    setSubmitting(true);
     setSubmitError(null);
+    setIsSubmitting(true);
+
     try {
       const { error } = await supabase.auth.updateUser({
         password: values.password,
       });
 
       if (error) {
-        setSubmitError("No se pudo actualizar la contraseña. Verifica que tu enlace siga vigente.");
+        const lower = error.message.toLowerCase();
+        if (lower.includes("expired") || lower.includes("invalid") || lower.includes("session")) {
+          setLinkInvalid(true);
+        } else {
+          setSubmitError("No se pudo actualizar tu contraseña. Verifica que tenga al menos 8 caracteres.");
+        }
         return;
       }
 
-      await supabase.auth.signOut().catch(() => {});
+      await supabase.auth.signOut();
       setDone(true);
     } catch {
-      setSubmitError("No se pudo actualizar la contraseña. Solicita un nuevo enlace.");
+      setSubmitError("Ocurrió un error de conexión. Inténtalo de nuevo.");
     } finally {
-      setSubmitting(false);
+      setIsSubmitting(false);
     }
   }
 
   return (
     <AuthLayout backTo="/login" backLabel="← Volver a iniciar sesión">
-      {linkInvalid ? (
+      {checkingLink ? (
+        <div className="flex flex-col items-center gap-4 py-12 text-center">
+          <div className="size-10 animate-spin rounded-full border-4 border-ink/20 border-t-ink" />
+          <p className="text-sm font-bold text-ink/70">Validando enlace de recuperación...</p>
+        </div>
+      ) : linkInvalid ? (
         <StatusMessage
           icon={
             <svg {...iconProps}>
@@ -172,7 +205,7 @@ export default function ResetPasswordPage() {
 
           <form onSubmit={handleSubmit(onSubmit)} noValidate className="mt-8 space-y-5">
             {submitError && (
-              <p role="alert" className="anim-error rounded-2xl bg-white px-5 py-3 text-sm font-bold text-ink">
+              <p role="alert" className="anim-error rounded-2xl bg-white px-5 py-3.5 text-sm font-bold">
                 ⚠ {submitError}
               </p>
             )}
@@ -202,11 +235,11 @@ export default function ResetPasswordPage() {
 
             <button
               type="submit"
-              disabled={submitting}
+              disabled={isSubmitting}
               style={{ animationDelay: "510ms" }}
-              className={`anim-fade-up ${primaryButtonClass} disabled:opacity-50`}
+              className={`anim-fade-up ${primaryButtonClass} disabled:cursor-not-allowed disabled:opacity-60`}
             >
-              {submitting ? "Guardando..." : "Guardar contraseña"}
+              {isSubmitting ? "Guardando..." : "Guardar contraseña"}
             </button>
           </form>
 

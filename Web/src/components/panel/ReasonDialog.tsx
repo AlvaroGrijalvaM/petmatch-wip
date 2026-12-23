@@ -23,6 +23,8 @@ function ReasonForm({
   submitLabel,
   requiredMessage,
   audience,
+  isSubmitting,
+  error,
   onSubmit,
   onCancel,
 }: {
@@ -31,6 +33,8 @@ function ReasonForm({
   submitLabel: string;
   requiredMessage: string;
   audience: string;
+  isSubmitting: boolean;
+  error: string | null;
   onSubmit: (text: string) => void;
   onCancel: () => void;
 }) {
@@ -45,6 +49,11 @@ function ReasonForm({
 
   return (
     <form onSubmit={handleSubmit(({ text }) => onSubmit(text.trim()))} noValidate className="mt-5">
+      {error && (
+        <p role="alert" className="anim-error mb-4 rounded-2xl border-2 border-ink/80 bg-white px-4 py-3 text-sm font-bold text-ink">
+          ⚠ {error}
+        </p>
+      )}
       <TextAreaField
         id="reason-text"
         label={label}
@@ -52,21 +61,24 @@ function ReasonForm({
         maxLength={MAX + 100}
         hint={`${length}/${MAX} · ${hint}`}
         error={errors.text?.message}
+        disabled={isSubmitting}
         {...register("text")}
       />
       <div className="mt-6 flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
         <button
           type="button"
+          disabled={isSubmitting}
           onClick={onCancel}
-          className="rounded-full border-2 border-ink/80 px-6 py-3 font-extrabold transition hover:bg-cards-2/40 active:scale-[0.98]"
+          className="rounded-full border-2 border-ink/80 px-6 py-3 font-extrabold transition hover:bg-cards-2/40 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50"
         >
           Volver
         </button>
         <button
           type="submit"
-          className="rounded-full bg-ink px-6 py-3 font-extrabold text-background transition hover:bg-ink/85 active:scale-[0.98]"
+          disabled={isSubmitting}
+          className="rounded-full bg-ink px-6 py-3 font-extrabold text-background transition hover:bg-ink/85 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50"
         >
-          {submitLabel}
+          {isSubmitting ? "Procesando..." : submitLabel}
         </button>
       </div>
     </form>
@@ -84,6 +96,8 @@ export default function ReasonDialog({
   submitLabel,
   requiredMessage = "Escribe el motivo de la suspensión.",
   audience = "el refugio",
+  isSubmitting = false,
+  error = null,
   onSubmit,
   onCancel,
 }: {
@@ -97,6 +111,8 @@ export default function ReasonDialog({
   requiredMessage?: string;
   /** A quién va dirigido el texto ("el refugio", "el adoptante"), para el mensaje de largo mínimo. */
   audience?: string;
+  isSubmitting?: boolean;
+  error?: string | null;
   onSubmit: (text: string) => void;
   onCancel: () => void;
 }) {
@@ -112,7 +128,9 @@ export default function ReasonDialog({
   return (
     <dialog
       ref={ref}
-      onClose={onCancel}
+      onClose={() => {
+        if (!isSubmitting) onCancel();
+      }}
       aria-labelledby="reason-title"
       className="m-auto w-[min(34rem,calc(100vw-2rem))] rounded-[2rem] bg-white p-8 text-ink shadow-soft backdrop:bg-ink/60"
     >
@@ -128,6 +146,8 @@ export default function ReasonDialog({
             submitLabel={submitLabel}
             requiredMessage={requiredMessage}
             audience={audience}
+            isSubmitting={isSubmitting}
+            error={error}
             onSubmit={onSubmit}
             onCancel={onCancel}
           />

@@ -7,7 +7,8 @@ import AuthLayout from "@/components/auth/AuthLayout";
 import PasswordField from "@/components/auth/PasswordField";
 import { TextField } from "@/components/auth/TextField";
 import { linkClass, primaryButtonClass } from "@/components/auth/styles";
-import { useAuth } from "@/context/AuthContext";
+import { supabase } from "@/lib/supabaseClient";
+import { useAuthStore } from "@/store/useAuthStore";
 
 // Cambia esta URL por la imagen de la mitad izquierda de este acceso.
 const SUPERADMIN_IMAGE_URL =
@@ -30,10 +31,9 @@ type LoginValues = z.infer<typeof loginSchema>;
   backend verifique el rol (RF-07). Esta pantalla solo es la puerta de entrada.
 */
 export default function SuperAdminLoginPage() {
-  const [authError, setAuthError] = useState<string | null>(null);
-  const [submitting, setSubmitting] = useState(false);
-  const { signIn, signOut } = useAuth();
   const navigate = useNavigate();
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
   // Pide a los buscadores que no indexen esta página.
   useEffect(() => {
@@ -57,20 +57,34 @@ export default function SuperAdminLoginPage() {
 
   async function onSubmit(values: LoginValues) {
     setAuthError(null);
-    setSubmitting(true);
+    setIsSubmitting(true);
+
     try {
-      const res = await signIn(values.email, values.password);
-      if (res.error || res.role !== "super_admin") {
-        await signOut();
-        setAuthError("Correo o contraseña incorrectos, o no tienes permisos de administración.");
+      const { data, error } = await supabase.auth.signInWithPassword({
+        email: values.email,
+        password: values.password,
+      });
+
+      if (error || !data.user) {
+        setAuthError("Credenciales de acceso no válidas.");
+        return;
+      }
+
+      await useAuthStore.getState().refreshContext(data.session);
+      const authUser = useAuthStore.getState().user;
+
+      // Solo super_admin puede ingresar a este portal (RF-04, RF-07)
+      if (!authUser || authUser.rol !== "super_admin") {
+        await useAuthStore.getState().signOut();
+        setAuthError("Credenciales de acceso no válidas.");
         return;
       }
 
       navigate("/admin/inicio", { replace: true });
     } catch {
-      setAuthError("Error al iniciar sesión.");
+      setAuthError("No se pudo iniciar sesión. Verifica tu conexión e inténtalo de nuevo.");
     } finally {
-      setSubmitting(false);
+      setIsSubmitting(false);
     }
   }
 
@@ -111,7 +125,7 @@ export default function SuperAdminLoginPage() {
 
         <form onSubmit={handleSubmit(onSubmit)} noValidate className="mt-8 space-y-5">
           {authError && (
-            <p role="alert" className="anim-error rounded-2xl bg-white px-5 py-3.5 text-sm font-bold text-ink">
+            <p role="alert" className="anim-error rounded-2xl bg-white px-5 py-3.5 text-sm font-bold">
               ⚠ {authError}
             </p>
           )}
@@ -147,11 +161,11 @@ export default function SuperAdminLoginPage() {
 
           <button
             type="submit"
-            disabled={submitting}
+            disabled={isSubmitting}
             style={{ animationDelay: "570ms" }}
-            className={`anim-fade-up ${primaryButtonClass} disabled:opacity-50`}
+            className={`anim-fade-up ${primaryButtonClass} disabled:cursor-not-allowed disabled:opacity-60`}
           >
-            {submitting ? "Verificando acceso..." : "Entrar al panel"}
+            {isSubmitting ? "Entrando..." : "Entrar al panel"}
           </button>
         </form>
 
