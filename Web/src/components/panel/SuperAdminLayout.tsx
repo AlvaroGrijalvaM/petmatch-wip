@@ -9,7 +9,6 @@ const items: TopNavItem[] = [
   { label: "Entrevistas", to: "/admin/entrevistas", paths: ["/admin/entrevistas"] },
   { label: "Entregas", to: "/admin/entregas", paths: ["/admin/entregas"] },
   { label: "Donaciones", to: "/admin/donaciones", paths: ["/admin/donaciones"] },
-  { label: "Categorías", to: "/admin/categorias", paths: ["/admin/categorias"] },
   { label: "Bitácora", to: "/admin/bitacora", paths: ["/admin/bitacora"] },
 ];
 

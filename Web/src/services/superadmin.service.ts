@@ -78,6 +78,21 @@ export interface SuperAdminLogRow {
   actorName: string;
   ocurrido_en: string;
 }
+export interface SuperAdminDeliveryRow {
+  id: string; // folio de solicitud o entrega
+  solicitud_id: string;
+  adopcion_id: string | null;
+  shelterId: string;
+  shelterName: string;
+  shelterCity: string;
+  adopterName: string;
+  petName: string;
+  petSpecies: string;
+  status: "pendiente" | "entregado" | "cancelado";
+  deliveryDate: string | null;
+  approvedAt: string;
+  address: string;
+}
 export interface SuperAdminDashboardStats {
   pendingCount: number;
   oldestPendingDays: number;
@@ -90,6 +105,106 @@ export interface SuperAdminDashboardStats {
   failedDonationsCount: number;
   latestLogs: SuperAdminLogRow[];
 }
+
+
+export async function fetchSuperAdminDeliveries(): Promise<SuperAdminDeliveryRow[]> {
+  // El Super Admin consulta solicitudes que hayan llegado a aprobación o cancelación posterior
+  const { data, error } = await supabase
+    .from("solicitudes_adopcion")
+    .select(`
+      id,
+      refugio_id,
+      adoptante_id,
+      mascota_id,
+      estado,
+      motivo_decision,
+      resuelta_en,
+      creado_en,
+      refugios (
+        id,
+        nombre,
+        ciudad
+      ),
+      mascotas (
+        id,
+        nombre,
+        especie
+      ),
+      adoptante:perfiles!solicitudes_adopcion_adoptante_id_fkey (
+        id,
+        nombre
+      ),
+      adopciones (
+        id,
+        fecha_entrega,
+        creado_en
+      ),
+      entrevistas (
+        id,
+        direccion_domicilio,
+        tipo,
+        estado,
+        creado_en
+      )
+    `)
+    .in("estado", ["aprobada", "cancelada"])
+    .order("creado_en", { ascending: false });
+
+  if (error) {
+    throw new Error(error.message || "No se pudieron cargar las entregas para supervisión.");
+  }
+
+  interface RawItem {
+    id: string;
+    refugio_id: string;
+    adoptante_id: string;
+    mascota_id: string;
+    estado: string;
+    motivo_decision: string | null;
+    resuelta_en: string | null;
+    creado_en: string;
+    refugios?: { id: string; nombre: string; ciudad: string } | null;
+    mascotas?: { id: string; nombre: string; especie: string } | null;
+    adoptante?: { id: string; nombre: string } | null;
+    adopciones?: { id: string; fecha_entrega: string; creado_en: string }[] | { id: string; fecha_entrega: string; creado_en: string } | null;
+    entrevistas?: { id: string; direccion_domicilio: string; tipo: string; estado: string; creado_en: string }[] | null;
+  }
+
+  const rows = (data ?? []) as unknown as RawItem[];
+
+  return rows.map((row) => {
+    const adopcion = Array.isArray(row.adopciones) ? row.adopciones[0] : row.adopciones;
+    const entrevistas = row.entrevistas ?? [];
+    // Priorizar domicilio de la entrevista realizada o programada
+    const address =
+      entrevistas.find((e) => e.direccion_domicilio && e.direccion_domicilio.trim())?.direccion_domicilio ??
+      `Domicilio registrado (${row.refugios?.ciudad ?? "Sonora"})`;
+
+    let status: "pendiente" | "entregado" | "cancelado" = "pendiente";
+    if (adopcion?.fecha_entrega) {
+      status = "entregado";
+    } else if (row.estado === "cancelada") {
+      status = "cancelado";
+    }
+
+    return {
+      id: row.id,
+      solicitud_id: row.id,
+      adopcion_id: adopcion?.id ?? null,
+      shelterId: row.refugio_id,
+      shelterName: row.refugios?.nombre ?? "Refugio",
+      shelterCity: row.refugios?.ciudad ?? "",
+      adopterName: row.adoptante?.nombre ?? "Adoptante",
+      petName: row.mascotas?.nombre ?? "Mascota",
+      petSpecies: row.mascotas?.especie ?? "mascota",
+      status,
+      deliveryDate: adopcion?.fecha_entrega ?? null,
+      approvedAt: row.resuelta_en ?? row.creado_en,
+      address,
+    };
+  });
+}
+
 
 export const DOCUMENT_TYPE_LABELS: Record<TipoDocumentoRefugio, string> = {
   identificacion: "Identificación del responsable",

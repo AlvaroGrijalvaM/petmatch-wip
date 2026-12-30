@@ -1,19 +1,25 @@
 import { useState } from "react";
 import { Link, useParams } from "react-router-dom";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import ShelterAdminLayout from "@/components/panel/ShelterAdminLayout";
 import AdoptionDecisionPanel, { type AdoptionDecision } from "@/components/panel/AdoptionDecisionPanel";
 import AdoptionInterviewCard, { InterviewHistory } from "@/components/panel/AdoptionInterviewCard";
 import ContractCard from "@/components/panel/ContractCard";
 import DeliveryCard from "@/components/panel/DeliveryCard";
-import { adoptionRequests, getAdoptionDetail, type AdoptionStatus } from "@/data/adopciones";
+import { useAuthStore } from "@/store/useAuthStore";
 import {
-  cancelInterview,
-  CURRENT_SHELTER,
-  findActiveInterview,
-  useInterviews,
-} from "@/data/entrevistas";
-import { getDeliveryDate } from "@/data/entregas";
-import { evaluateCompatibility, MIN_CRITERIA } from "@/lib/compatibilidad";
+  COMPROMISO_COMPAT_LABEL,
+  decideAdoptionRequest,
+  ESPACIO_COMPAT_LABEL,
+  ESTADO_SOLICITUD_BADGE,
+  ESTADO_SOLICITUD_LABEL,
+  EXPERIENCIA_COMPAT_LABEL,
+  fetchAdoptionDetail,
+  fetchShelterScheduledInterviews,
+  TIPO_VIVIENDA_LABEL,
+} from "@/services/adoptions.service";
+import { MIN_CRITERIA } from "@/lib/compatibilidad";
+import type { EstadoSolicitud } from "@/types/database";
 
 const dateFormat = new Intl.DateTimeFormat("es-MX", {
   day: "numeric",
@@ -22,37 +28,114 @@ const dateFormat = new Intl.DateTimeFormat("es-MX", {
   hour: "2-digit",
   minute: "2-digit",
 });
-const dayFormat = new Intl.DateTimeFormat("es-MX", { day: "numeric", month: "long", year: "numeric" });
-
-const STATUS_BADGE: Record<AdoptionStatus, { label: string; className: string }> = {
-  pendiente: { label: "Pendiente", className: "bg-accent" },
-  aprobada: { label: "Aprobada", className: "bg-ink text-background" },
-  rechazada: { label: "Rechazada", className: "bg-white" },
-  cancelada: { label: "Cancelada", className: "bg-white/60 text-ink/70" },
-};
+const dayFormat = new Intl.DateTimeFormat("es-MX", {
+  day: "numeric",
+  month: "long",
+  year: "numeric",
+});
+const modifiedDateFormat = new Intl.DateTimeFormat("es-MX", {
+  day: "2-digit",
+  month: "2-digit",
+  year: "numeric",
+  timeZone: "America/Hermosillo",
+});
 
 const backLinkClass = "inline-flex items-center gap-2 text-sm font-extrabold underline-offset-4 hover:underline";
 
+function isActivePreDecision(estado: EstadoSolicitud): boolean {
+  return (
+    estado === "pendiente" ||
+    estado === "entrevista_programada" ||
+    estado === "entrevista_realizada"
+  );
+}
+
 export default function AdoptionDetailPage() {
   const { id = "" } = useParams();
-  const request = getAdoptionDetail(id);
-  // Por ahora solo frontend: nada se guarda; con backend se enviará a la API (RF-37, RF-39, RF-40).
-  const [decision, setDecision] = useState<AdoptionDecision | null>(null);
-  const [deliveryDate, setDeliveryDate] = useState<string | undefined>(getDeliveryDate(id));
-  const [cancelReason, setCancelReason] = useState<string | null>(null);
+  const queryClient = useQueryClient();
+  const refugioId = useAuthStore((state) => state.refugio?.id ?? "");
+  const [decideError, setDecideError] = useState<string | null>(null);
 
-  const interviews = useInterviews().filter((i) => i.shelterId === CURRENT_SHELTER.id);
-  const interviewDone = findActiveInterview(interviews, id, "adopcion")?.status === "realizada";
+  const {
+    data: detail,
+    isLoading,
+    isError,
+    error,
+    refetch,
+  } = useQuery({
+    queryKey: ["refugio", "adoption-detail", id],
+    queryFn: () => fetchAdoptionDetail(id),
+    enabled: Boolean(id),
+  });
 
-  function handleDecide(next: AdoptionDecision) {
-    setDecision(next);
-    const scheduled = findActiveInterview(interviews, id, "adopcion");
-    if (next.action === "reject" && scheduled?.status === "programada") {
-      cancelInterview(scheduled.id, "La solicitud de adopción fue rechazada.");
-    }
+  const { data: scheduledInterviews = [] } = useQuery({
+    queryKey: ["refugio", "scheduled-interviews", refugioId],
+    queryFn: () => fetchShelterScheduledInterviews(refugioId),
+    enabled: Boolean(refugioId),
+  });
+
+  const decideMutation = useMutation({
+    mutationFn: async (next: AdoptionDecision) => {
+      setDecideError(null);
+      await decideAdoptionRequest({
+        solicitudId: id,
+        action: next.action,
+        motivo: next.text,
+      });
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["refugio", "adoption-detail", id] });
+      if (refugioId) {
+        void queryClient.invalidateQueries({ queryKey: ["refugio", "adoptions", refugioId] });
+        void queryClient.invalidateQueries({ queryKey: ["refugio", "deliveries", refugioId] });
+        void queryClient.invalidateQueries({ queryKey: ["refugio", "pets", refugioId] });
+        void queryClient.invalidateQueries({ queryKey: ["refugio", "scheduled-interviews", refugioId] });
+        void queryClient.invalidateQueries({ queryKey: ["refugio", "interviews", refugioId] });
+        void queryClient.invalidateQueries({ queryKey: ["refugio", "interview-candidates", refugioId] });
+      }
+    },
+    onError: (err: Error) => {
+      setDecideError(err.message || "No se pudo registrar la decisión.");
+    },
+  });
+
+  if (isLoading) {
+    return (
+      <ShelterAdminLayout>
+        <Link to="/refugio/adopciones" className={backLinkClass}>
+          <span aria-hidden="true">←</span> Volver a adopciones
+        </Link>
+        <div className="mt-8 flex flex-col items-center gap-3 rounded-[2rem] bg-white/70 px-6 py-16 text-center shadow-soft backdrop-blur">
+          <div className="size-10 animate-spin rounded-full border-4 border-ink/20 border-t-ink" />
+          <p className="text-sm font-bold text-ink/70">Cargando detalle de la solicitud...</p>
+        </div>
+      </ShelterAdminLayout>
+    );
   }
 
-  if (!request) {
+  if (isError) {
+    return (
+      <ShelterAdminLayout>
+        <Link to="/refugio/adopciones" className={backLinkClass}>
+          <span aria-hidden="true">←</span> Volver a adopciones
+        </Link>
+        <div role="alert" className="mt-8 rounded-[2rem] bg-white/70 px-6 py-14 text-center shadow-soft backdrop-blur">
+          <p className="font-bold text-ink">
+            ⚠ {error instanceof Error ? error.message : "No se pudo cargar la solicitud."}
+          </p>
+          <button
+            type="button"
+            onClick={() => void refetch()}
+            className="mt-4 rounded-full border-2 border-ink/80 px-5 py-2.5 text-sm font-extrabold transition hover:bg-white"
+          >
+            Reintentar
+          </button>
+        </div>
+      </ShelterAdminLayout>
+    );
+  }
+
+  if (!detail) {
     return (
       <ShelterAdminLayout>
         <div role="status" className="rounded-[2rem] bg-white/70 px-6 py-16 text-center shadow-soft">
@@ -71,29 +154,95 @@ export default function AdoptionDetailPage() {
     );
   }
 
-  const { criteria, metCount, compatible } = evaluateCompatibility(request.profile, request.petRequirements);
-  const status: AdoptionStatus =
-    cancelReason !== null
-      ? "cancelada"
-      : decision
-        ? decision.action === "approve"
-          ? "aprobada"
-          : "rechazada"
-        : request.status;
-  const reason = cancelReason ?? decision?.text ?? request.decisionReason;
-  const delivered = status === "aprobada" && deliveryDate !== undefined;
-  const badge = delivered ? { label: "Entregada", className: "bg-ink text-background" } : STATUS_BADGE[status];
+  const petName = detail.pet.nombre;
+  const adopterName = detail.adopter.nombre;
+  const profile = detail.adopterProfile;
+  const compat = detail.compatibility;
+  const metCount = compat?.cumplidos ?? 0;
+  const compatible = metCount >= MIN_CRITERIA;
 
-  // RN-11: al registrar la entrega se cierran las demás solicitudes pendientes por la misma mascota.
-  const otherPending = adoptionRequests.filter(
-    (r) => r.pet === request.pet && r.status === "pendiente" && r.id !== request.id,
-  ).length;
+  const interviewDone = detail.interviews.some(
+    (i) => i.tipo === "adopcion" && i.estado === "realizada" && i.valoracion === "favorable"
+  );
+
+  const delivered = detail.estado === "aprobada" && detail.delivery !== null;
+  const badgeLabel = delivered ? "Entregada" : ESTADO_SOLICITUD_LABEL[detail.estado];
+  const badgeClass = delivered ? "bg-ink text-background" : ESTADO_SOLICITUD_BADGE[detail.estado];
 
   const answers = [
-    { label: "Tipo de vivienda", value: request.housingType },
-    { label: "Personas en el hogar", value: String(request.householdSize) },
-    { label: "Acepta el seguimiento", value: request.acceptsFollowUp ? "Sí" : "No" },
-    { label: "Correo", value: request.email },
+    {
+      label: "Tipo de vivienda",
+      value: profile ? TIPO_VIVIENDA_LABEL[profile.tipo_vivienda] : "No registrado",
+    },
+    {
+      label: "Personas en el hogar",
+      value: profile ? String(profile.personas_hogar) : "—",
+    },
+    {
+      label: "Acepta el seguimiento",
+      value: detail.acepta_seguimiento ? "Sí" : "No",
+    },
+    {
+      label: "Domicilio",
+      value: profile
+        ? `${profile.calle_numero}, Col. ${profile.colonia}, ${profile.ciudad}, C.P. ${profile.codigo_postal}`
+        : "Sin domicilio registrado",
+    },
+  ];
+
+  const criteriaRows = [
+    {
+      key: "space",
+      label: "Espacio",
+      required: `Mínimo: ${ESPACIO_COMPAT_LABEL[detail.pet.req_espacio_min]}`,
+      offered: profile ? ESPACIO_COMPAT_LABEL[profile.espacio] : "Sin perfil registrado",
+      met: compat?.espacio_cumple ?? false,
+    },
+    {
+      key: "hours",
+      label: "Tiempo en casa",
+      required: `Mínimo ${detail.pet.req_horas_min} h al día`,
+      offered: profile ? `${profile.horas_en_casa} h al día` : "Sin perfil registrado",
+      met: compat?.tiempo_cumple ?? false,
+    },
+    {
+      key: "experience",
+      label: "Experiencia previa",
+      required: `Requerida: ${EXPERIENCIA_COMPAT_LABEL[detail.pet.req_experiencia].toLowerCase()}`,
+      offered: profile ? EXPERIENCIA_COMPAT_LABEL[profile.experiencia] : "Sin perfil registrado",
+      met: compat?.experiencia_cumple ?? false,
+    },
+    {
+      key: "commitment",
+      label: "Compromiso",
+      required: `Exigido: ${COMPROMISO_COMPAT_LABEL[detail.pet.req_compromiso].toLowerCase()}`,
+      offered: profile ? COMPROMISO_COMPAT_LABEL[profile.compromiso] : "Sin perfil registrado",
+      met: compat?.compromiso_cumple ?? false,
+    },
+    {
+      key: "children",
+      label: "Niños",
+      required: detail.pet.compatible_ninos ? "Compatible con niños" : "No compatible con niños",
+      offered: profile
+        ? profile.hay_ninos
+          ? "Hay niños en casa"
+          : "No hay niños en casa"
+        : "Sin perfil registrado",
+      met: compat?.ninos_cumple ?? false,
+    },
+    {
+      key: "pets",
+      label: "Otras mascotas",
+      required: detail.pet.compatible_otras_mascotas
+        ? "Compatible con otras mascotas"
+        : "No compatible con otras mascotas",
+      offered: profile
+        ? profile.tiene_otras_mascotas
+          ? "Tiene otras mascotas"
+          : "No tiene otras mascotas"
+        : "Sin perfil registrado",
+      met: compat?.mascotas_cumple ?? false,
+    },
   ];
 
   return (
@@ -109,19 +258,22 @@ export default function AdoptionDetailPage() {
             style={{ animationDelay: "80ms" }}
             className="anim-fade-up mt-3 font-heading text-4xl font-bold tracking-tight sm:text-5xl"
           >
-            {request.adopter} quiere adoptar a {request.pet}
+            {adopterName} quiere adoptar a {petName}
           </h1>
           <p style={{ animationDelay: "160ms" }} className="anim-fade-up mt-3 text-ink/70">
-            Enviada el {dateFormat.format(new Date(request.sentAt))}
+            Enviada el {dateFormat.format(new Date(detail.creado_en))}
           </p>
         </div>
-        <span className={`anim-fade-up inline-flex rounded-full px-4 py-2 text-sm font-extrabold ${badge.className}`}>
-          {badge.label}
+        <span className={`anim-fade-up inline-flex rounded-full px-4 py-2 text-sm font-extrabold ${badgeClass}`}>
+          {badgeLabel}
         </span>
       </div>
 
       <div className="mt-8 grid items-start gap-8 xl:grid-cols-[minmax(0,1fr)_minmax(0,22rem)]">
-        <div style={{ animationDelay: "240ms" }} className="anim-fade-up space-y-10 rounded-[2rem] bg-white/70 p-6 shadow-soft backdrop-blur sm:p-8">
+        <div
+          style={{ animationDelay: "240ms" }}
+          className="anim-fade-up space-y-10 rounded-[2rem] bg-white/70 p-6 shadow-soft backdrop-blur sm:p-8"
+        >
           <section aria-labelledby="answers-title">
             <h2 id="answers-title" className="font-heading text-2xl font-bold">
               Respuestas del adoptante
@@ -137,7 +289,7 @@ export default function AdoptionDetailPage() {
                 <dt className="text-xs font-extrabold uppercase tracking-[0.12em] text-ink/60">
                   Motivo para adoptar
                 </dt>
-                <dd className="mt-1 leading-7 text-ink/85">{request.motive}</dd>
+                <dd className="mt-1 leading-7 text-ink/85">{detail.motivo_adopcion}</dd>
               </div>
             </dl>
           </section>
@@ -147,18 +299,34 @@ export default function AdoptionDetailPage() {
               <h2 id="criteria-title" className="font-heading text-2xl font-bold">
                 Compatibilidad
               </h2>
-              <span className={`rounded-full px-4 py-1.5 text-sm font-extrabold ${compatible ? "bg-accent" : "bg-ink text-background"}`}>
+              <span
+                className={`rounded-full px-4 py-1.5 text-sm font-extrabold ${
+                  compatible ? "bg-accent" : "bg-ink text-background"
+                }`}
+              >
                 Cumple {metCount} de 6
               </span>
             </div>
+
+            {compat?.perfil_modificado && compat.perfil_actualizado_en && (
+              <p
+                role="status"
+                className="mt-3 rounded-2xl border-2 border-ink/20 bg-amber-50 px-4 py-3 text-sm font-bold text-ink"
+              >
+                ⚠ Perfil modificado el {modifiedDateFormat.format(new Date(compat.perfil_actualizado_en))}: el
+                adoptante actualizó su perfil después de enviar la solicitud. La evaluación refleja su perfil
+                vigente.
+              </p>
+            )}
+
             <p className="mt-2 text-sm leading-6 text-ink/70">
-              Lo que pide {request.pet} contra lo que ofrece {request.adopter} al enviar la solicitud.{" "}
+              Lo que pide {petName} contra el perfil vigente de {adopterName}.{" "}
               {compatible
                 ? `Cumple el mínimo de ${MIN_CRITERIA} criterios.`
                 : `No llega al mínimo de ${MIN_CRITERIA} criterios.`}
             </p>
             <ul className="mt-4 space-y-3">
-              {criteria.map((c) => (
+              {criteriaRows.map((c) => (
                 <li key={c.key} className="flex items-start gap-4 rounded-2xl bg-white p-4">
                   {/* El resultado va con símbolo y texto, no solo con color. */}
                   <span
@@ -171,7 +339,8 @@ export default function AdoptionDetailPage() {
                   </span>
                   <div className="min-w-0">
                     <p className="font-extrabold">
-                      {c.label} <span className="font-semibold text-ink/70">· {c.met ? "Cumple" : "No cumple"}</span>
+                      {c.label}{" "}
+                      <span className="font-semibold text-ink/70">· {c.met ? "Cumple" : "No cumple"}</span>
                     </p>
                     <p className="mt-1 text-sm text-ink/70">Pide: {c.required}</p>
                     <p className="text-sm text-ink/70">Ofrece: {c.offered}</p>
@@ -181,19 +350,21 @@ export default function AdoptionDetailPage() {
             </ul>
           </section>
 
-          <InterviewHistory requestId={request.id} />
+          <InterviewHistory interviews={detail.interviews} />
         </div>
 
         <aside style={{ animationDelay: "320ms" }} className="anim-fade-up">
-          {status === "pendiente" ? (
+          {isActivePreDecision(detail.estado) ? (
             <div className="space-y-6">
-              <AdoptionInterviewCard requestId={request.id} adopter={request.adopter} pet={request.pet} />
+              <AdoptionInterviewCard detail={detail} scheduledInterviews={scheduledInterviews} />
               <AdoptionDecisionPanel
-                adopter={request.adopter}
-                pet={request.pet}
-                canApprove={request.petStatus === "disponible"}
+                adopter={adopterName}
+                pet={petName}
+                canApprove={detail.pet.estado === "disponible"}
                 interviewDone={interviewDone}
-                onDecide={handleDecide}
+                isSubmitting={decideMutation.isPending}
+                error={decideError}
+                onDecide={(next) => decideMutation.mutate(next)}
               />
             </div>
           ) : (
@@ -201,26 +372,24 @@ export default function AdoptionDetailPage() {
               <div role="status" className="rounded-[2rem] bg-white/70 p-8 shadow-soft backdrop-blur">
                 <h2 className="font-heading text-3xl font-bold">
                   {delivered && "Adopción concretada"}
-                  {status === "aprobada" && !delivered && "Solicitud aprobada"}
-                  {status === "rechazada" && "Solicitud rechazada"}
-                  {status === "cancelada" && "Adopción cancelada"}
+                  {detail.estado === "aprobada" && !delivered && "Solicitud aprobada"}
+                  {detail.estado === "rechazada" && "Solicitud rechazada"}
+                  {detail.estado === "cancelada" && "Adopción cancelada"}
                 </h2>
                 <p className="mt-2 leading-7 text-ink/75">
                   {delivered &&
-                    `${request.pet} se entregó el ${dayFormat.format(new Date(`${deliveryDate}T12:00:00`))} y ya está Adoptada.`}
-                  {status === "aprobada" &&
+                    detail.delivery &&
+                    `${petName} se entregó el ${dayFormat.format(new Date(`${detail.delivery.fecha_entrega}T12:00:00`))} y ya está Adoptada.`}
+                  {detail.estado === "aprobada" &&
                     !delivered &&
-                    (decision
-                      ? `${request.pet} pasó a "En proceso de adopción" y se avisó a ${request.adopter}.`
-                      : "Esta solicitud ya fue aprobada.")}
-                  {status === "rechazada" && "El adoptante recibió el motivo en su teléfono."}
-                  {status === "cancelada" &&
-                    (cancelReason !== null
-                      ? `${request.pet} volvió a estar disponible y se avisó a ${request.adopter}.`
-                      : "La adopción se canceló antes de registrar la entrega.")}
+                    `${petName} está en "En proceso de adopción" y se avisó a ${adopterName}.`}
+                  {detail.estado === "rechazada" && "El adoptante recibió el motivo en su teléfono."}
+                  {detail.estado === "cancelada" && "La adopción se canceló antes de registrar la entrega."}
                 </p>
-                {reason && (
-                  <blockquote className="mt-4 rounded-2xl bg-cards-2/40 p-4 text-sm leading-6">{reason}</blockquote>
+                {detail.motivo_decision && (
+                  <blockquote className="mt-4 rounded-2xl bg-cards-2/40 p-4 text-sm leading-6">
+                    {detail.motivo_decision}
+                  </blockquote>
                 )}
                 <Link
                   to="/refugio/adopciones"
@@ -229,18 +398,10 @@ export default function AdoptionDetailPage() {
                   Volver a adopciones
                 </Link>
               </div>
-              {status === "aprobada" && <ContractCard requestId={request.id} adopter={request.adopter} />}
-              {status === "aprobada" && (
-                <DeliveryCard
-                  requestId={request.id}
-                  pet={request.pet}
-                  adopter={request.adopter}
-                  otherPending={otherPending}
-                  deliveryDate={deliveryDate}
-                  onDelivered={setDeliveryDate}
-                  onCancel={setCancelReason}
-                />
+              {detail.estado === "aprobada" && (
+                <ContractCard detail={detail} contract={detail.contract} />
               )}
+              {detail.estado === "aprobada" && <DeliveryCard detail={detail} />}
             </div>
           )}
         </aside>

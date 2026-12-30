@@ -21,7 +21,10 @@ interface AuthState {
   error: string | null;
 
   initialize: () => Promise<void>;
-  refreshContext: (sessionOverride?: Session | null) => Promise<void>;
+  refreshContext: (
+    sessionOverride?: Session | null,
+    options?: { silent?: boolean }
+  ) => Promise<void>;
   signOut: () => Promise<void>;
   clearError: () => void;
 }
@@ -81,8 +84,13 @@ export const useAuthStore = create<AuthState>((set, get) => ({
 
   clearError: () => set({ error: null }),
 
-  refreshContext: async (sessionOverride) => {
-    set({ isLoading: true, error: null });
+  refreshContext: async (sessionOverride, options) => {
+    const silent = options?.silent ?? false;
+    if (!silent || !get().isInitialized) {
+      set({ isLoading: true, error: null });
+    } else {
+      set({ error: null });
+    }
 
     try {
       const activeSession =
@@ -155,7 +163,8 @@ export const useAuthStore = create<AuthState>((set, get) => ({
             event === "TOKEN_REFRESHED" ||
             event === "USER_UPDATED"
           ) {
-            void get().refreshContext(nextSession);
+            const isAlreadyLoaded = get().isInitialized && get().user !== null;
+            void get().refreshContext(nextSession, { silent: isAlreadyLoaded });
           }
         });
 

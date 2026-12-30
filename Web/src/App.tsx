@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import { BrowserRouter, Route, Routes, useLocation } from "react-router-dom";
 import ProtectedRoute from "@/components/auth/ProtectedRoute";
+import { useRealtimeSync } from "@/hooks/useRealtimeSync";
 import { useAuthStore } from "@/store/useAuthStore";
 import Footer from "./components/compartidos/Footer";
 import Hero from "./components/principal/Hero";
@@ -34,9 +35,6 @@ import ShelterScheduleInterviewsPage from "@/pages/refugio/ScheduleInterviewsPag
 import ShelterAgendaPage from "@/pages/refugio/AgendaPage";
 import InterviewsPage from "@/pages/superadmin/InterviewsPage";
 import SuperAdminHomePage from "@/pages/superadmin/HomePage";
-import CategoriesPage from "@/pages/superadmin/CategoriesPage";
-import ShelterPhotosPage from "@/pages/refugio/ShelterPhotosPage";
-import ShelterCategoriesPage from "@/pages/refugio/CategoriesPage";
 import ShelterDeliveriesPage from "@/pages/refugio/DeliveriesPage";
 
 
@@ -130,7 +128,6 @@ function AnimatedRoutes() {
         <Route path="/admin/donaciones" element={<ProtectedRoute allowedRoles={["super_admin"]}><DonationsPage /></ProtectedRoute>} />
         <Route path="/admin/entregas" element={<ProtectedRoute allowedRoles={["super_admin"]}><AdminDeliveriesPage /></ProtectedRoute>} />
         <Route path="/admin/entrevistas" element={<ProtectedRoute allowedRoles={["super_admin"]}><InterviewsPage /></ProtectedRoute>} />
-        <Route path="/admin/categorias" element={<ProtectedRoute allowedRoles={["super_admin"]}><CategoriesPage /></ProtectedRoute>} />
         <Route path="/admin/bitacora" element={<ProtectedRoute allowedRoles={["super_admin"]}><LogPage /></ProtectedRoute>} />
 
         {/* Rutas protegidas: Admin de Refugio */}
@@ -146,11 +143,14 @@ function AnimatedRoutes() {
         <Route path="/refugio/entrevistas" element={<ProtectedRoute allowedRoles={["admin_refugio"]}><ShelterScheduleInterviewsPage /></ProtectedRoute>} />
         <Route path="/refugio/entrevistas/agenda" element={<ProtectedRoute allowedRoles={["admin_refugio"]}><ShelterAgendaPage /></ProtectedRoute>} />
         <Route path="/refugio/entregas" element={<ProtectedRoute allowedRoles={["admin_refugio"]}><ShelterDeliveriesPage /></ProtectedRoute>} />
-        <Route path="/refugio/fotos" element={<ProtectedRoute allowedRoles={["admin_refugio"]}><ShelterPhotosPage /></ProtectedRoute>} />
-        <Route path="/refugio/categorias" element={<ProtectedRoute allowedRoles={["admin_refugio"]}><ShelterCategoriesPage /></ProtectedRoute>} />
       </Routes>
     </div>
   );
+}
+
+function RealtimeBridge() {
+  useRealtimeSync();
+  return null;
 }
 
 export default function App() {
@@ -162,6 +162,7 @@ export default function App() {
 
   return (
     <BrowserRouter>
+      <RealtimeBridge />
       <AnimatedRoutes />
     </BrowserRouter>
   );

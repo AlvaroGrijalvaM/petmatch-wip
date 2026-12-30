@@ -56,6 +56,8 @@ export default function AdoptionDecisionPanel({
   pet,
   canApprove,
   interviewDone,
+  isSubmitting = false,
+  error = null,
   onDecide,
 }: {
   adopter: string;
@@ -63,6 +65,8 @@ export default function AdoptionDecisionPanel({
   /** Solo se puede aprobar si la mascota sigue Disponible (RN-04). */
   canApprove: boolean;
   interviewDone: boolean;
+  isSubmitting?: boolean;
+  error?: string | null;
   onDecide: (decision: AdoptionDecision) => void;
 }) {
   const [action, setAction] = useState<"approve" | "reject" | null>(null);
@@ -126,15 +130,25 @@ export default function AdoptionDecisionPanel({
 
       {canApprove && !interviewDone && (
         <p className="mt-3 rounded-2xl bg-cards-2/40 p-3 text-sm leading-6">
-          Para aprobar, primero haz la entrevista a domicilio y registra su resultado. Si ya no quieres
-          continuar con esta solicitud, puedes rechazarla.
+          Para aprobar, primero haz la entrevista a domicilio y registra su resultado con valoración favorable (RN-19). Si ya no quieres continuar con esta solicitud, puedes rechazarla.
+        </p>
+      )}
+
+      {error && (
+        <p role="alert" className="anim-error mt-4 rounded-2xl border-2 border-ink/80 bg-white px-4 py-3 text-sm font-bold text-ink">
+          ⚠ {error}
         </p>
       )}
 
       <div className="mt-6">
         {action === "approve" && (
-          <button type="button" className={primary} onClick={() => setPending({ action: "approve" })}>
-            Aprobar solicitud
+          <button
+            type="button"
+            disabled={isSubmitting}
+            className={primary}
+            onClick={() => setPending({ action: "approve" })}
+          >
+            {isSubmitting ? "Procesando..." : "Aprobar solicitud"}
           </button>
         )}
         {action === "reject" && (
@@ -146,10 +160,15 @@ export default function AdoptionDecisionPanel({
         open={pending !== null}
         title={pending?.action === "approve" ? "¿Aprobar la solicitud?" : "¿Rechazar la solicitud?"}
         confirmLabel="Confirmar"
-        onCancel={() => setPending(null)}
+        isSubmitting={isSubmitting}
+        onCancel={() => {
+          if (!isSubmitting) setPending(null);
+        }}
         onConfirm={() => {
-          if (pending) onDecide(pending);
-          setPending(null);
+          if (pending) {
+            onDecide(pending);
+            setPending(null);
+          }
         }}
       >
         {pending?.action === "approve" ? (

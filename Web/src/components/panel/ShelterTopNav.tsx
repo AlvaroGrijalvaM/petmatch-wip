@@ -8,8 +8,6 @@ const ITEMS: Item[] = [
   { label: "Entregas", to: "/refugio/entregas" },
   { label: "Entrevistas", to: "/refugio/entrevistas" },
   { label: "Donaciones", to: "/refugio/donaciones" },
-  { label: "Fotos", to: "/refugio/fotos" },
-  { label: "Categorías", to: "/refugio/categorias" },
 ];
 
 export default function ShelterTopNav() {

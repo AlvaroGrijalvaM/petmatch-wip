@@ -1,4 +1,5 @@
 import { Link, useNavigate } from "react-router-dom";
+import NotificationsBell from "@/components/panel/NotificationsBell";
 import { useAuthStore } from "@/store/useAuthStore";
 
 function PawMark() {
@@ -44,10 +45,11 @@ export default function PanelHeader({ userLabel }: { userLabel?: string }) {
         <PawMark />
         <span className="font-heading text-2xl font-bold">PetMatch</span>
       </Link>
-      <div className="flex items-center gap-4">
+      <div className="flex items-center gap-3 sm:gap-4">
         {displayLabel && (
           <span className="hidden text-sm font-bold text-ink/70 sm:block">{displayLabel}</span>
         )}
+        <NotificationsBell />
         <button
           type="button"
           onClick={logout}

@@ -5,9 +5,9 @@
    - "seguimiento": después de adoptar, una por cada hito (7, 30, 90, 180 y 365 días).
    Avisos push al adoptante: uno el día anterior a las 12:00 p. m. y otro 3 horas antes de la entrevista.
    Las fechas y horas se manejan como texto "AAAA-MM-DD" y "HH:MM", igual que los hitos. */
-import { addDays, todayStr } from "@/lib/hitos";
+import { addDays } from "@/lib/hitos";
 
-export type InterviewKind = "adopcion" | "seguimiento";
+export type InterviewKind = "adopcion" | "hito" | "seguimiento";
 export type InterviewStatus = "programada" | "realizada" | "cancelada";
 
 export type Interview = {
@@ -38,6 +38,7 @@ export type Interview = {
 
 export const KIND_LABEL: Record<InterviewKind, string> = {
   adopcion: "Antes de adoptar",
+  hito: "Seguimiento",
   seguimiento: "Seguimiento",
 };
 
@@ -54,21 +55,37 @@ export const STATUS_BADGE: Record<InterviewStatus, string> = {
 };
 
 /** Nombre de la entrevista para mostrar: "Entrevista a domicilio" o "Entrevista del hito de 30 días". */
-export function interviewTitle(i: Pick<Interview, "kind" | "milestoneDays">): string {
-  return i.kind === "seguimiento" && i.milestoneDays
+export function interviewTitle(i: { kind: InterviewKind; milestoneDays?: number | null }): string {
+  return (i.kind === "seguimiento" || i.kind === "hito") && i.milestoneDays
     ? `Entrevista del hito de ${i.milestoneDays} días`
     : "Entrevista a domicilio";
 }
 
-/* ---------- Fechas y horas ---------- */
+/* ---------- Fechas y horas (zona horaria Sonora: America/Hermosillo, UTC-7) ---------- */
+
+const SONORA_TZ = "America/Hermosillo";
 
 export function toDate(date: string, time: string): Date {
-  return new Date(`${date}T${time}:00`);
+  return new Date(`${date}T${time}:00-07:00`);
 }
 
-const dayFormat = new Intl.DateTimeFormat("es-MX", { weekday: "long", day: "numeric", month: "long" });
-const shortDayFormat = new Intl.DateTimeFormat("es-MX", { day: "numeric", month: "short" });
-const timeFormat = new Intl.DateTimeFormat("es-MX", { hour: "numeric", minute: "2-digit", hour12: true });
+const dayFormat = new Intl.DateTimeFormat("es-MX", {
+  weekday: "long",
+  day: "numeric",
+  month: "long",
+  timeZone: SONORA_TZ,
+});
+const shortDayFormat = new Intl.DateTimeFormat("es-MX", {
+  day: "numeric",
+  month: "short",
+  timeZone: SONORA_TZ,
+});
+const timeFormat = new Intl.DateTimeFormat("es-MX", {
+  hour: "numeric",
+  minute: "2-digit",
+  hour12: true,
+  timeZone: SONORA_TZ,
+});
 
 /** "miércoles 25 de noviembre". */
 export const formatDay = (date: string) => dayFormat.format(toDate(date, "12:00"));
@@ -79,8 +96,18 @@ export const formatTime = (time: string) => timeFormat.format(toDate("2000-01-01
 /** "25 nov, 12:00 p.m.". */
 export const formatMoment = (moment: Date) => `${shortDayFormat.format(moment)}, ${timeFormat.format(moment)}`;
 
+/** Fecha de hoy (YYYY-MM-DD) en Sonora. */
+export function todaySonoraDate(now: Date = new Date()): string {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: SONORA_TZ,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(now);
+}
+
 /** "Hoy" o "Mañana" cuando aplica; si no, texto vacío. */
-export function relativeDay(date: string, today: string = todayStr()): string {
+export function relativeDay(date: string, today: string = todaySonoraDate()): string {
   if (date === today) return "Hoy";
   if (date === addDays(today, 1)) return "Mañana";
   return "";
@@ -142,7 +169,7 @@ export function validateSchedule(
   if (values.date && values.time) {
     const start = toDate(values.date, values.time);
     if (start.getTime() <= now.getTime()) {
-      if (values.date < todayStr(now)) errors.date = "Esa fecha ya pasó. Elige hoy o una fecha posterior.";
+      if (values.date < todaySonoraDate(now)) errors.date = "Esa fecha ya pasó. Elige hoy o una fecha posterior.";
       else errors.time = "Esa hora ya pasó. Elige una hora posterior a la actual.";
     } else {
       // Otra entrevista programada del mismo refugio muy cerca de esa hora.

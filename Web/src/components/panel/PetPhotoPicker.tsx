@@ -17,6 +17,9 @@ export type PetPhotoItem = {
   name: string;
   /** Solo las fotos nuevas traen archivo; las que ya estaban guardadas no. */
   file?: File;
+  storagePath?: string;
+  mimeType?: string;
+  tamanoBytes?: number;
 };
 
 /** Mensaje en español si la foto nueva no cumple el formato o el tamaño; null si está bien. */
@@ -25,6 +28,9 @@ export function photoProblem(item: PetPhotoItem): string | null {
   if (!file) return null;
   if (!PET_PHOTO_TYPES.includes(file.type)) {
     return `«${file.name}» no tiene un formato válido. Sube una foto JPG o PNG.`;
+  }
+  if (file.size === 0) {
+    return `«${file.name}» está vacío. Sube una foto válida.`;
   }
   if (file.size > PET_PHOTO_MAX_BYTES) {
     return `«${file.name}» pesa más de 5 MB. Sube una versión más ligera.`;

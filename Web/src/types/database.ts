@@ -61,6 +61,36 @@ export type EstadoApadrinamiento = "pendiente" | "activo" | "cancelado";
 
 export type CanalNotificacion = "panel" | "push" | "correo";
 
+export type TipoNotificacion =
+  | "nueva_solicitud_refugio"
+  | "solicitud_refugio_resuelta"
+  | "nueva_solicitud_adopcion"
+  | "solicitud_adopcion_resuelta"
+  | "contrato_disponible"
+  | "recordatorio_hito"
+  | "hito_vencido"
+  | "donacion_recibida"
+  | "donacion_confirmada"
+  | "apadrinamiento_cancelado"
+  | "entrevista_agendada"
+  | "entrevista_recordatorio"
+  | "entrevista_cancelada"
+  | "entrevista_confirmada"
+  | "entrevista_cambio_solicitado"
+  | "entrevista_sin_resultado";
+
+export interface NotificacionPanelRow {
+  id: string;
+  usuario_id: string;
+  canal: CanalNotificacion;
+  tipo: TipoNotificacion;
+  titulo: string;
+  cuerpo: string;
+  datos: Record<string, unknown>;
+  leida_en: string | null;
+  creado_en: string;
+}
+
 export type EntidadBitacora =
   | "refugio"
   | "mascota"

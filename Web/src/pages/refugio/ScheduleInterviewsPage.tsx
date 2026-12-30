@@ -1,33 +1,46 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import ShelterAdminLayout from "@/components/panel/ShelterAdminLayout";
 import InterviewTabs from "@/components/panel/InterviewTabs";
 import ScheduleInterviewDialog, { type ScheduleFormValues } from "@/components/panel/ScheduleInterviewDialog";
-import { adoptionRequests } from "@/data/adopciones";
-import { completedMilestones, getDeliveryDate } from "@/data/entregas";
+import { useAuthStore } from "@/store/useAuthStore";
 import {
-  CURRENT_SHELTER,
-  findActiveInterview,
-  getHomeAddress,
+  ESTADO_HITO_LABEL,
+  fetchShelterScheduledInterviews,
+  sonoraLocalToIso,
+  VALORACION_ENTREVISTA_LABEL,
+} from "@/services/adoptions.service";
+import {
+  fetchCandidatesToSchedule,
   scheduleInterview,
-  useInterviews,
-} from "@/data/entrevistas";
-import { buildMilestones, MILESTONE_STATE_LABEL } from "@/lib/hitos";
-import { formatDay, formatTime, type InterviewKind } from "@/lib/entrevistas";
+} from "@/services/interviews.service";
+import { formatDay, formatTime } from "@/lib/entrevistas";
+import type { TipoEntrevista } from "@/types/database";
 
-const dayFormat = new Intl.DateTimeFormat("es-MX", { day: "numeric", month: "long", year: "numeric" });
-const fmt = (date: string) => dayFormat.format(new Date(`${date}T12:00:00`));
+const dayFormat = new Intl.DateTimeFormat("es-MX", {
+  day: "numeric",
+  month: "long",
+  year: "numeric",
+  timeZone: "America/Hermosillo",
+});
+const fmtDay = (isoOrDate: string) => {
+  const datePart = isoOrDate.slice(0, 10);
+  return dayFormat.format(new Date(`${datePart}T12:00:00-07:00`));
+};
 
 type Tipo = "antes" | "despues";
 
-/* Lo que se puede agendar: una solicitud pendiente (antes de adoptar) o un hito de una adopción entregada. */
 type Candidate = {
   key: string;
-  requestId: string;
+  solicitudId: string;
+  adoptanteId: string;
+  hitoId?: string;
   adopter: string;
   pet: string;
-  kind: InterviewKind;
+  tipo: TipoEntrevista;
   milestoneDays?: number;
+  defaultAddress: string;
 };
 
 const actionBase =
@@ -36,62 +49,106 @@ const actionPrimary = `${actionBase} bg-ink text-background hover:bg-ink/85`;
 const actionSecondary = `${actionBase} border-2 border-ink/80 hover:bg-cards-2/40`;
 
 export default function ScheduleInterviewsPage() {
-  const all = useInterviews();
-  const mine = all.filter((i) => i.shelterId === CURRENT_SHELTER.id);
+  const queryClient = useQueryClient();
+  const refugio = useAuthStore((state) => state.refugio);
+  const refugioId = refugio?.id ?? "";
+  const shelterName = refugio?.nombre ?? "Mi refugio";
+  const userId = useAuthStore((state) => state.user?.id ?? "");
 
   const [params, setParams] = useSearchParams();
   const tipo: Tipo = params.get("tipo") === "despues" ? "despues" : "antes";
   const [scheduling, setScheduling] = useState<Candidate | null>(null);
+  const [scheduleError, setScheduleError] = useState<string | null>(null);
   const [notice, setNotice] = useState("");
 
-  /* Antes de adoptar: solicitudes pendientes, según tengan o no su entrevista (RN-06: siguen Pendientes
-     hasta que el refugio decide). */
-  const pending = adoptionRequests
-    .filter((r) => r.status === "pendiente")
-    .sort((a, b) => new Date(a.sentAt).getTime() - new Date(b.sentAt).getTime());
-  const toSchedule = pending.filter((r) => !findActiveInterview(mine, r.id, "adopcion"));
-  const toDecide = pending.flatMap((r) => {
-    const interview = findActiveInterview(mine, r.id, "adopcion");
-    return interview?.status === "realizada" ? [{ request: r, interview }] : [];
+  const {
+    data: candidates,
+    isLoading,
+    isError,
+    error,
+    refetch,
+  } = useQuery({
+    queryKey: ["refugio", "interview-candidates", refugioId],
+    queryFn: () => fetchCandidatesToSchedule(refugioId),
+    enabled: Boolean(refugioId),
   });
-  const waiting = pending.filter((r) => findActiveInterview(mine, r.id, "adopcion")?.status === "programada");
 
-  /* Después de adoptar: los hitos de cada adopción entregada que aún no tienen entrevista. */
-  const adoptions = adoptionRequests
-    .filter((r) => r.status === "aprobada")
-    .flatMap((request) => {
-      const deliveryDate = getDeliveryDate(request.id);
-      if (!deliveryDate) return [];
-      const rows = buildMilestones(deliveryDate, completedMilestones[request.id] ?? []).filter(
-        (m) => !findActiveInterview(mine, request.id, "seguimiento", m.days),
+  const { data: scheduledInterviews = [] } = useQuery({
+    queryKey: ["refugio", "scheduled-interviews", refugioId],
+    queryFn: () => fetchShelterScheduledInterviews(refugioId),
+    enabled: Boolean(refugioId),
+  });
+
+  const scheduleMutation = useMutation({
+    mutationFn: async ({ target, values }: { target: Candidate; values: ScheduleFormValues }) => {
+      setScheduleError(null);
+      await scheduleInterview({
+        tipo: target.tipo,
+        solicitudId: target.solicitudId,
+        hitoId: target.hitoId ?? null,
+        refugioId,
+        adoptanteId: target.adoptanteId,
+        direccionDomicilio: values.address,
+        fechaHoraIso: sonoraLocalToIso(values.date, values.time),
+        notasRefugio: values.message,
+        agendadaPor: userId,
+      });
+    },
+    onSuccess: (_data, { target, values }) => {
+      setNotice(
+        `Entrevista agendada con ${target.adopter} el ${formatDay(values.date)} a las ${formatTime(values.time)}. ` +
+          "Se le envió la notificación y quedaron programados sus recordatorios.",
       );
-      return [{ request, rows }];
-    });
-  const postCount = adoptions.reduce((sum, a) => sum + a.rows.length, 0);
+      setScheduling(null);
+      setScheduleError(null);
+      void queryClient.invalidateQueries({ queryKey: ["refugio", "interview-candidates", refugioId] });
+      void queryClient.invalidateQueries({ queryKey: ["refugio", "interviews", refugioId] });
+      void queryClient.invalidateQueries({ queryKey: ["refugio", "scheduled-interviews", refugioId] });
+      void queryClient.invalidateQueries({ queryKey: ["refugio", "adoptions", refugioId] });
+      void queryClient.invalidateQueries({ queryKey: ["refugio", "follow-ups", refugioId] });
+      void queryClient.invalidateQueries({ queryKey: ["refugio", "adoption-detail", target.solicitudId] });
+    },
+    onError: (err: Error) => {
+      setScheduleError(err.message || "No se pudo agendar la entrevista.");
+    },
+  });
+
+  const toSchedule = candidates?.toSchedule ?? [];
+  const toDecide = candidates?.toDecide ?? [];
+  const waitingCount = candidates?.waitingCount ?? 0;
+  const postAdoptionGroups = candidates?.postAdoptionGroups ?? [];
+  const postCount = postAdoptionGroups.reduce((sum, g) => sum + g.hitos.length, 0);
+  const requestedHitoId = params.get("hito");
+
+  useEffect(() => {
+    if (!requestedHitoId || postAdoptionGroups.length === 0) return;
+
+    for (const group of postAdoptionGroups) {
+      const milestone = group.hitos.find((m) => m.hitoId === requestedHitoId);
+      if (milestone) {
+        setScheduleError(null);
+        setScheduling({
+          key: milestone.hitoId,
+          solicitudId: group.solicitudId,
+          adoptanteId: group.adoptanteId,
+          hitoId: milestone.hitoId,
+          adopter: group.adopterName,
+          pet: group.petName,
+          tipo: "hito",
+          milestoneDays: milestone.dias,
+          defaultAddress: group.defaultAddress,
+        });
+        break;
+      }
+    }
+
+    const next = new URLSearchParams(params);
+    next.delete("hito");
+    setParams(next, { replace: true });
+  }, [requestedHitoId, postAdoptionGroups, params, setParams]);
 
   function chooseTipo(next: Tipo) {
     setParams(next === "antes" ? {} : { tipo: next }, { replace: true });
-  }
-
-  function handleSchedule(values: ScheduleFormValues) {
-    if (!scheduling) return;
-    const target = scheduling;
-    scheduleInterview({
-      requestId: target.requestId,
-      adopter: target.adopter,
-      pet: target.pet,
-      kind: target.kind,
-      milestoneDays: target.milestoneDays,
-      date: values.date,
-      time: values.time,
-      address: values.address,
-      message: values.message,
-    });
-    setNotice(
-      `Entrevista agendada con ${target.adopter} el ${formatDay(values.date)} a las ${formatTime(values.time)}. ` +
-        "Se le envió la notificación y quedaron programados sus avisos.",
-    );
-    setScheduling(null);
   }
 
   const TIPOS: { key: Tipo; label: string; count: number }[] = [
@@ -101,7 +158,7 @@ export default function ScheduleInterviewsPage() {
 
   return (
     <ShelterAdminLayout>
-      <p className="anim-fade-up eyebrow text-ink/70">{CURRENT_SHELTER.name}</p>
+      <p className="anim-fade-up eyebrow text-ink/70">{shelterName}</p>
       <h1
         style={{ animationDelay: "80ms" }}
         className="anim-fade-up mt-3 font-heading text-4xl font-bold tracking-tight sm:text-5xl"
@@ -146,154 +203,199 @@ export default function ScheduleInterviewsPage() {
         ))}
       </div>
 
-      {tipo === "antes" && (
-        <div className="mt-6 space-y-6">
-          <section
-            aria-labelledby="to-schedule-title"
-            className="anim-fade-up rounded-[2rem] bg-white/70 p-6 shadow-soft backdrop-blur sm:p-8"
-          >
-            <div className="flex items-center justify-between gap-3">
-              <h2 id="to-schedule-title" className="font-heading text-2xl font-bold">
-                Solicitudes por agendar
-              </h2>
-              <span className={`rounded-full px-3 py-1 text-sm font-extrabold ${toSchedule.length > 0 ? "bg-accent" : "bg-white"}`}>
-                {toSchedule.length}
-              </span>
-            </div>
-            {toSchedule.length === 0 ? (
-              <p className="mt-4 rounded-2xl bg-white px-5 py-6 text-center font-semibold text-ink/70">
-                No hay solicitudes sin entrevista. Todo está agendado.
-              </p>
-            ) : (
-              <ul className="mt-4 space-y-3">
-                {toSchedule.map((r) => (
-                  <li key={r.id} className="flex flex-wrap items-center justify-between gap-4 rounded-2xl bg-white p-5">
-                    <div className="min-w-0">
-                      <p className="font-heading text-lg font-bold">{r.adopter}</p>
-                      <p className="mt-1 text-sm font-semibold text-ink/75">Quiere adoptar a {r.pet}</p>
-                      <p className="mt-0.5 text-sm text-ink/60">Solicitud del {fmt(r.sentAt.slice(0, 10))}</p>
-                    </div>
-                    <div className="flex flex-wrap gap-3">
-                      <Link to={`/refugio/adopciones/${r.id}`} className={actionSecondary}>
-                        Ver solicitud<span className="sr-only"> de {r.adopter}</span>
-                      </Link>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setScheduling({
-                            key: r.id,
-                            requestId: r.id,
-                            adopter: r.adopter,
-                            pet: r.pet,
-                            kind: "adopcion",
-                          })
-                        }
-                        className={actionPrimary}
-                      >
-                        Agendar<span className="sr-only"> entrevista con {r.adopter}</span>
-                      </button>
-                    </div>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </section>
-
-          {toDecide.length > 0 && (
-            <section
-              aria-labelledby="to-decide-title"
-              className="anim-fade-up rounded-[2rem] bg-white/70 p-6 shadow-soft backdrop-blur sm:p-8"
-            >
-              <div className="flex items-center justify-between gap-3">
-                <h2 id="to-decide-title" className="font-heading text-2xl font-bold">
-                  Entrevista hecha, falta decidir
-                </h2>
-                <span className="rounded-full bg-accent px-3 py-1 text-sm font-extrabold">{toDecide.length}</span>
-              </div>
-              <ul className="mt-4 space-y-3">
-                {toDecide.map(({ request, interview }) => (
-                  <li key={request.id} className="flex flex-wrap items-center justify-between gap-4 rounded-2xl bg-white p-5">
-                    <div className="min-w-0">
-                      <p className="font-heading text-lg font-bold">{request.adopter}</p>
-                      <p className="mt-1 text-sm font-semibold text-ink/75">Quiere adoptar a {request.pet}</p>
-                      <p className="mt-0.5 text-sm text-ink/60">Entrevista del {fmt(interview.date)}</p>
-                    </div>
-                    <Link to={`/refugio/adopciones/${request.id}`} className={actionPrimary}>
-                      Decidir<span className="sr-only"> la solicitud de {request.adopter}</span>
-                    </Link>
-                  </li>
-                ))}
-              </ul>
-            </section>
-          )}
-
-          {waiting.length > 0 && (
-            <p className="rounded-2xl bg-white/60 px-5 py-4 text-sm font-semibold text-ink/75">
-              {waiting.length === 1 ? "Otra solicitud ya tiene" : `Otras ${waiting.length} solicitudes ya tienen`} su
-              entrevista agendada.{" "}
-              <Link to="/refugio/entrevistas/agenda" className="font-extrabold underline underline-offset-4">
-                Ver mi agenda
-              </Link>
-            </p>
-          )}
+      {isLoading ? (
+        <div className="mt-8 flex flex-col items-center gap-3 rounded-[2rem] bg-white/70 px-6 py-16 text-center shadow-soft backdrop-blur">
+          <div className="size-10 animate-spin rounded-full border-4 border-ink/20 border-t-ink" />
+          <p className="text-sm font-bold text-ink/70">Cargando entrevistas por agendar...</p>
         </div>
-      )}
+      ) : isError ? (
+        <div role="alert" className="mt-8 rounded-[2rem] bg-white/70 px-6 py-14 text-center shadow-soft backdrop-blur">
+          <p className="font-bold text-ink">
+            ⚠ {error instanceof Error ? error.message : "No se pudieron cargar las entrevistas por agendar."}
+          </p>
+          <button
+            type="button"
+            onClick={() => void refetch()}
+            className="mt-4 rounded-full border-2 border-ink/80 px-5 py-2.5 text-sm font-extrabold transition hover:bg-white"
+          >
+            Reintentar
+          </button>
+        </div>
+      ) : (
+        <>
+          {tipo === "antes" && (
+            <div className="mt-6 space-y-6">
+              <section
+                aria-labelledby="to-schedule-title"
+                className="anim-fade-up rounded-[2rem] bg-white/70 p-6 shadow-soft backdrop-blur sm:p-8"
+              >
+                <div className="flex items-center justify-between gap-3">
+                  <h2 id="to-schedule-title" className="font-heading text-2xl font-bold">
+                    Solicitudes por agendar
+                  </h2>
+                  <span className={`rounded-full px-3 py-1 text-sm font-extrabold ${toSchedule.length > 0 ? "bg-accent" : "bg-white"}`}>
+                    {toSchedule.length}
+                  </span>
+                </div>
+                {toSchedule.length === 0 ? (
+                  <p className="mt-4 rounded-2xl bg-white px-5 py-6 text-center font-semibold text-ink/70">
+                    No hay solicitudes sin entrevista. Todo está agendado.
+                  </p>
+                ) : (
+                  <ul className="mt-4 space-y-3">
+                    {toSchedule.map((r) => (
+                      <li key={r.solicitudId} className="flex flex-wrap items-center justify-between gap-4 rounded-2xl bg-white p-5">
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <p className="font-heading text-lg font-bold">{r.adopterName}</p>
+                            {r.noShowCount > 0 && (
+                              <span className="rounded-full bg-rose-100 px-2.5 py-0.5 text-xs font-extrabold text-rose-900">
+                                {r.noShowCount} inasistencia previa
+                              </span>
+                            )}
+                          </div>
+                          <p className="mt-1 text-sm font-semibold text-ink/75">Quiere adoptar a {r.petName}</p>
+                          <p className="mt-0.5 text-sm text-ink/60">Solicitud del {fmtDay(r.sentAt)}</p>
+                          {r.defaultAddress && (
+                            <p className="mt-1 text-xs text-ink/65">Domicilio: {r.defaultAddress}</p>
+                          )}
+                        </div>
+                        <div className="flex flex-wrap gap-3">
+                          <Link to={`/refugio/adopciones/${r.solicitudId}`} className={actionSecondary}>
+                            Ver solicitud<span className="sr-only"> de {r.adopterName}</span>
+                          </Link>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setScheduleError(null);
+                              setScheduling({
+                                key: r.solicitudId,
+                                solicitudId: r.solicitudId,
+                                adoptanteId: r.adoptanteId,
+                                adopter: r.adopterName,
+                                pet: r.petName,
+                                tipo: "adopcion",
+                                defaultAddress: r.defaultAddress,
+                              });
+                            }}
+                            className={actionPrimary}
+                          >
+                            Agendar<span className="sr-only"> entrevista con {r.adopterName}</span>
+                          </button>
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </section>
 
-      {tipo === "despues" && (
-        <div className="mt-6 space-y-6">
-          {postCount === 0 ? (
-            <section className="anim-fade-up rounded-[2rem] bg-white/70 px-6 py-16 text-center shadow-soft backdrop-blur">
-              <h2 className="font-heading text-2xl font-bold">No hay hitos por agendar</h2>
-              <p className="mx-auto mt-2 max-w-md leading-7 text-ink/70">
-                Cuando registres la entrega de una mascota, sus cinco hitos aparecerán aquí para agendar la
-                entrevista de cada uno.
-              </p>
-            </section>
-          ) : (
-            adoptions
-              .filter((a) => a.rows.length > 0)
-              .map(({ request, rows }) => (
+              {toDecide.length > 0 && (
                 <section
-                  key={request.id}
-                  aria-label={`Hitos de ${request.pet}`}
+                  aria-labelledby="to-decide-title"
                   className="anim-fade-up rounded-[2rem] bg-white/70 p-6 shadow-soft backdrop-blur sm:p-8"
                 >
-                  <h2 className="font-heading text-2xl font-bold">{request.pet}</h2>
-                  <p className="mt-1 text-sm text-ink/70">
-                    Adoptado por {request.adopter} · Entregado el {fmt(getDeliveryDate(request.id) ?? "")}
-                  </p>
+                  <div className="flex items-center justify-between gap-3">
+                    <h2 id="to-decide-title" className="font-heading text-2xl font-bold">
+                      Entrevista hecha, falta decidir
+                    </h2>
+                    <span className="rounded-full bg-accent px-3 py-1 text-sm font-extrabold">{toDecide.length}</span>
+                  </div>
                   <ul className="mt-4 space-y-3">
-                    {rows.map((m) => (
-                      <li key={m.days} className="flex flex-wrap items-center justify-between gap-4 rounded-2xl bg-white p-5">
-                        <div>
-                          <p className="font-extrabold">Hito de {m.days} días</p>
-                          <p className="mt-0.5 text-sm text-ink/65">
-                            {fmt(m.dueDate)} · {MILESTONE_STATE_LABEL[m.state]}
-                          </p>
+                    {toDecide.map((item) => (
+                      <li key={item.solicitudId} className="flex flex-wrap items-center justify-between gap-4 rounded-2xl bg-white p-5">
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <p className="font-heading text-lg font-bold">{item.adopterName}</p>
+                            {item.valoracion && (
+                              <span className="rounded-full bg-accent px-2.5 py-0.5 text-xs font-extrabold">
+                                Valoración: {VALORACION_ENTREVISTA_LABEL[item.valoracion]}
+                              </span>
+                            )}
+                          </div>
+                          <p className="mt-1 text-sm font-semibold text-ink/75">Quiere adoptar a {item.petName}</p>
+                          <p className="mt-0.5 text-sm text-ink/60">Entrevista del {fmtDay(item.interviewDateIso)}</p>
                         </div>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setScheduling({
-                              key: `${request.id}-${m.days}`,
-                              requestId: request.id,
-                              adopter: request.adopter,
-                              pet: request.pet,
-                              kind: "seguimiento",
-                              milestoneDays: m.days,
-                            })
-                          }
-                          className={actionPrimary}
-                        >
-                          Agendar<span className="sr-only"> entrevista del hito de {m.days} días de {request.pet}</span>
-                        </button>
+                        <Link to={`/refugio/adopciones/${item.solicitudId}`} className={actionPrimary}>
+                          Decidir<span className="sr-only"> la solicitud de {item.adopterName}</span>
+                        </Link>
                       </li>
                     ))}
                   </ul>
                 </section>
-              ))
+              )}
+
+              {waitingCount > 0 && (
+                <p className="rounded-2xl bg-white/60 px-5 py-4 text-sm font-semibold text-ink/75">
+                  {waitingCount === 1
+                    ? "1 solicitud ya tiene su entrevista agendada."
+                    : `${waitingCount} solicitudes ya tienen su entrevista agendada.`}{" "}
+                  <Link to="/refugio/entrevistas/agenda" className="font-extrabold underline underline-offset-4">
+                    Ver mi agenda
+                  </Link>
+                </p>
+              )}
+            </div>
           )}
-        </div>
+
+          {tipo === "despues" && (
+            <div className="mt-6 space-y-6">
+              {postCount === 0 ? (
+                <section className="anim-fade-up rounded-[2rem] bg-white/70 px-6 py-16 text-center shadow-soft backdrop-blur">
+                  <h2 className="font-heading text-2xl font-bold">No hay hitos por agendar</h2>
+                  <p className="mx-auto mt-2 max-w-md leading-7 text-ink/70">
+                    Cuando registres la entrega de una mascota, sus cinco hitos aparecerán aquí para agendar la
+                    entrevista de cada uno.
+                  </p>
+                </section>
+              ) : (
+                postAdoptionGroups.map((group) => (
+                  <section
+                    key={group.adopcionId}
+                    aria-label={`Hitos de ${group.petName}`}
+                    className="anim-fade-up rounded-[2rem] bg-white/70 p-6 shadow-soft backdrop-blur sm:p-8"
+                  >
+                    <h2 className="font-heading text-2xl font-bold">{group.petName}</h2>
+                    <p className="mt-1 text-sm text-ink/70">
+                      Adoptado por {group.adopterName} · Entregado el {fmtDay(group.deliveryDate)}
+                    </p>
+                    <ul className="mt-4 space-y-3">
+                      {group.hitos.map((m) => (
+                        <li key={m.hitoId} className="flex flex-wrap items-center justify-between gap-4 rounded-2xl bg-white p-5">
+                          <div>
+                            <p className="font-extrabold">Hito de {m.dias} días</p>
+                            <p className="mt-0.5 text-sm text-ink/65">
+                              {fmtDay(m.fechaProgramada)} · {ESTADO_HITO_LABEL[m.estado]}
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setScheduleError(null);
+                              setScheduling({
+                                key: m.hitoId,
+                                solicitudId: group.solicitudId,
+                                adoptanteId: group.adoptanteId,
+                                hitoId: m.hitoId,
+                                adopter: group.adopterName,
+                                pet: group.petName,
+                                tipo: "hito",
+                                milestoneDays: m.dias,
+                                defaultAddress: group.defaultAddress,
+                              });
+                            }}
+                            className={actionPrimary}
+                          >
+                            Agendar<span className="sr-only"> entrevista del hito de {m.dias} días de {group.petName}</span>
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  </section>
+                ))
+              )}
+            </div>
+          )}
+        </>
       )}
 
       {scheduling && (
@@ -303,12 +405,19 @@ export default function ScheduleInterviewsPage() {
           mode="agendar"
           adopter={scheduling.adopter}
           pet={scheduling.pet}
-          kind={scheduling.kind}
+          kind={scheduling.tipo}
           milestoneDays={scheduling.milestoneDays}
-          initial={{ address: getHomeAddress(scheduling.requestId) }}
-          others={mine}
-          onSubmit={handleSchedule}
-          onCancel={() => setScheduling(null)}
+          initial={{ address: scheduling.defaultAddress }}
+          others={scheduledInterviews}
+          isSubmitting={scheduleMutation.isPending}
+          error={scheduleError}
+          onSubmit={(values) => scheduleMutation.mutate({ target: scheduling, values })}
+          onCancel={() => {
+            if (!scheduleMutation.isPending) {
+              setScheduleError(null);
+              setScheduling(null);
+            }
+          }}
         />
       )}
     </ShelterAdminLayout>

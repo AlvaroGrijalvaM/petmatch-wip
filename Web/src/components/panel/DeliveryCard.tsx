@@ -1,54 +1,91 @@
 import { useState } from "react";
+import { Link } from "react-router-dom";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import ConfirmDialog from "@/components/panel/ConfirmDialog";
 import ReasonDialog from "@/components/panel/ReasonDialog";
-import { completedMilestones, registerDelivery } from "@/data/entregas";
+import { useAuthStore } from "@/store/useAuthStore";
 import {
-  buildMilestones,
-  MILESTONE_STATE_LABEL,
-  todayStr,
-  type MilestoneState,
-} from "@/lib/hitos";
+  cancelApprovedAdoption,
+  ESTADO_HITO_LABEL,
+  registerAdoptionDelivery,
+  todaySonoraStr,
+  type AdoptionDetailData,
+} from "@/services/adoptions.service";
+import type { EstadoHito } from "@/types/database";
 
 const dayFormat = new Intl.DateTimeFormat("es-MX", { day: "numeric", month: "long", year: "numeric" });
 const fmt = (date: string) => dayFormat.format(new Date(`${date}T12:00:00`));
 
-const STATE_BADGE: Record<MilestoneState, string> = {
+const STATE_BADGE: Record<EstadoHito, string> = {
   pendiente: "bg-white",
   disponible: "bg-accent",
   completado: "bg-ink text-background",
-  vencido: "bg-ink text-background",
+  vencido: "bg-rose-100 text-rose-900",
+  completado_con_retraso: "bg-amber-100 text-amber-900",
 };
 
 const primary =
   "flex w-full items-center justify-center rounded-full bg-ink px-6 py-4 font-extrabold text-background transition hover:-translate-y-0.5 hover:bg-ink/85 active:scale-[0.98]";
 
 /* Registro de la entrega (RF-39) y cancelación de la adopción aprobada antes de entregar (RF-40). */
-export default function DeliveryCard({
-  requestId,
-  pet,
-  adopter,
-  otherPending,
-  deliveryDate,
-  onDelivered,
-  onCancel,
-}: {
-  requestId: string;
-  pet: string;
-  adopter: string;
-  /** Otras solicitudes pendientes por la misma mascota: se cierran al registrar la entrega (RN-11). */
-  otherPending: number;
-  deliveryDate: string | undefined;
-  onDelivered: (date: string) => void;
-  onCancel: (reason: string) => void;
-}) {
-  const today = todayStr();
+export default function DeliveryCard({ detail }: { detail: AdoptionDetailData }) {
+  const queryClient = useQueryClient();
+  const userId = useAuthStore((state) => state.user?.id ?? "");
+
+  const today = todaySonoraStr();
   const [date, setDate] = useState(today);
   const [error, setError] = useState("");
   const [confirming, setConfirming] = useState(false);
   const [cancelling, setCancelling] = useState(false);
+  const [mutationError, setMutationError] = useState<string | null>(null);
+
+  const pet = detail.pet.nombre;
+  const adopter = detail.adopter.nombre;
+  const otherPending = detail.otherPendingCount;
+
+  const deliverMutation = useMutation({
+    mutationFn: async () => {
+      setMutationError(null);
+      return registerAdoptionDelivery({
+        solicitudId: detail.id,
+        mascotaId: detail.mascota_id,
+        refugioId: detail.refugio_id,
+        adoptanteId: detail.adoptante_id,
+        fechaEntrega: date,
+        registradaPor: userId,
+      });
+    },
+    onSuccess: () => {
+      setConfirming(false);
+      void queryClient.invalidateQueries({ queryKey: ["refugio", "adoption-detail", detail.id] });
+      void queryClient.invalidateQueries({ queryKey: ["refugio", "adoptions", detail.refugio_id] });
+      void queryClient.invalidateQueries({ queryKey: ["refugio", "deliveries", detail.refugio_id] });
+      void queryClient.invalidateQueries({ queryKey: ["refugio", "follow-ups", detail.refugio_id] });
+      void queryClient.invalidateQueries({ queryKey: ["refugio", "pets", detail.refugio_id] });
+    },
+    onError: (err: Error) => {
+      setMutationError(err.message || "No se pudo registrar la entrega.");
+    },
+  });
+
+  const cancelMutation = useMutation({
+    mutationFn: async (reason: string) => {
+      setMutationError(null);
+      await cancelApprovedAdoption({ solicitudId: detail.id, motivo: reason });
+    },
+    onSuccess: () => {
+      setCancelling(false);
+      void queryClient.invalidateQueries({ queryKey: ["refugio", "adoption-detail", detail.id] });
+      void queryClient.invalidateQueries({ queryKey: ["refugio", "adoptions", detail.refugio_id] });
+      void queryClient.invalidateQueries({ queryKey: ["refugio", "deliveries", detail.refugio_id] });
+      void queryClient.invalidateQueries({ queryKey: ["refugio", "pets", detail.refugio_id] });
+    },
+    onError: (err: Error) => {
+      setMutationError(err.message || "No se pudo cancelar la adopción.");
+    },
+  });
 
   function validate() {
-    // RF-39: la fecha puede ser la de hoy o una anterior, nunca una futura.
     if (!date) return "Elige la fecha de entrega.";
     if (date > today) return "La fecha de entrega no puede ser futura. Elige hoy o una fecha anterior.";
     return "";
@@ -57,12 +94,14 @@ export default function DeliveryCard({
   function submit() {
     const message = validate();
     setError(message);
-    if (!message) setConfirming(true);
+    if (!message) {
+      setMutationError(null);
+      setConfirming(true);
+    }
   }
 
-  // Entrega ya registrada: se muestran los cinco hitos que se generaron (RF-41).
-  if (deliveryDate) {
-    const milestones = buildMilestones(deliveryDate, completedMilestones[requestId] ?? []);
+  if (detail.delivery) {
+    const delivery = detail.delivery;
     return (
       <section
         aria-labelledby="delivery-title"
@@ -72,21 +111,27 @@ export default function DeliveryCard({
           Entrega y seguimiento
         </h2>
         <p className="mt-2 text-sm leading-6 text-ink/75">
-          Entregada el {fmt(deliveryDate)}. Estos son los cinco hitos de seguimiento.
+          Entregada el {fmt(delivery.fecha_entrega)}. Estos son los cinco hitos de seguimiento.
         </p>
         <ul className="mt-4 space-y-2">
-          {milestones.map((m) => (
-            <li key={m.days} className="flex items-center justify-between gap-3 rounded-2xl bg-white px-4 py-3">
+          {delivery.hitos.map((m) => (
+            <li key={m.id} className="flex items-center justify-between gap-3 rounded-2xl bg-white px-4 py-3">
               <div>
-                <p className="font-extrabold">Hito de {m.days} días</p>
-                <p className="text-sm text-ink/65">{fmt(m.dueDate)}</p>
+                <p className="font-extrabold">Hito de {m.dias} días</p>
+                <p className="text-sm text-ink/65">{fmt(m.fecha_programada)}</p>
               </div>
-              <span className={`shrink-0 rounded-full px-3 py-1 text-xs font-extrabold ${STATE_BADGE[m.state]}`}>
-                {MILESTONE_STATE_LABEL[m.state]}
+              <span className={`shrink-0 rounded-full px-3 py-1 text-xs font-extrabold ${STATE_BADGE[m.estado]}`}>
+                {ESTADO_HITO_LABEL[m.estado]}
               </span>
             </li>
           ))}
         </ul>
+        <Link
+          to="/refugio/adopciones/seguimiento"
+          className="mt-5 flex w-full items-center justify-center rounded-full border-2 border-ink/80 px-5 py-3 text-sm font-extrabold transition hover:bg-cards-2/40"
+        >
+          Ver seguimiento y evidencias
+        </Link>
       </section>
     );
   }
@@ -153,12 +198,15 @@ export default function DeliveryCard({
         open={confirming}
         title="¿Registrar la entrega?"
         confirmLabel="Registrar"
-        onCancel={() => setConfirming(false)}
-        onConfirm={() => {
-          registerDelivery(requestId, date);
-          setConfirming(false);
-          onDelivered(date);
+        isSubmitting={deliverMutation.isPending}
+        error={mutationError}
+        onCancel={() => {
+          if (!deliverMutation.isPending) {
+            setMutationError(null);
+            setConfirming(false);
+          }
         }}
+        onConfirm={() => deliverMutation.mutate()}
       >
         <p>
           <strong>{pet}</strong> pasará a Adoptada y quedará registrada su entrega el {date ? fmt(date) : ""}.
@@ -185,11 +233,15 @@ export default function DeliveryCard({
         submitLabel="Cancelar adopción"
         requiredMessage="Escribe el motivo de la cancelación."
         audience="el adoptante"
-        onSubmit={(text) => {
-          setCancelling(false);
-          onCancel(text);
+        isSubmitting={cancelMutation.isPending}
+        error={mutationError}
+        onSubmit={(text) => cancelMutation.mutate(text)}
+        onCancel={() => {
+          if (!cancelMutation.isPending) {
+            setMutationError(null);
+            setCancelling(false);
+          }
         }}
-        onCancel={() => setCancelling(false)}
       />
     </section>
   );

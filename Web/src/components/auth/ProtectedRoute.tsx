@@ -17,8 +17,8 @@ export default function ProtectedRoute({
   const location = useLocation();
   const { user, isLoading, isInitialized } = useAuthStore();
 
-  // Esperar a que se verifique la sesión inicial
-  if (isLoading || !isInitialized) {
+  // Esperar a que se verifique la sesión inicial (no desmontar rutas si ya hay usuario activo)
+  if (!isInitialized || (isLoading && !user)) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-linear-to-br from-cards to-cards-2">
         <div className="flex flex-col items-center gap-4 text-center">

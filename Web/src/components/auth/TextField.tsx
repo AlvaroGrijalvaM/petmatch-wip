@@ -27,11 +27,14 @@ function describedBy({ id, error, hint }: Pick<FieldExtras, "id" | "error" | "hi
   return error ? `${id}-error` : hint ? `${id}-hint` : undefined;
 }
 
-type TextFieldProps = FieldExtras & Omit<InputHTMLAttributes<HTMLInputElement>, "className">;
+type TextFieldProps = FieldExtras &
+  Omit<InputHTMLAttributes<HTMLInputElement>, "className"> & {
+    className?: string;
+  };
 
 /* Campo de texto con etiqueta y mensaje de error. Compatible con react-hook-form (register). */
 export const TextField = forwardRef<HTMLInputElement, TextFieldProps>(function TextField(
-  { id, label, error, hint, ...rest },
+  { id, label, error, hint, className, ...rest },
   ref,
 ) {
   return (
@@ -44,7 +47,7 @@ export const TextField = forwardRef<HTMLInputElement, TextFieldProps>(function T
         ref={ref}
         aria-invalid={error ? true : undefined}
         aria-describedby={describedBy({ id, error, hint })}
-        className={`${inputClass} ${error ? "border-ink" : "border-transparent"}`}
+        className={`${inputClass} ${error ? "border-ink" : "border-transparent"}${className ? ` ${className}` : ""}`}
         {...rest}
       />
       <FieldMessage id={id} error={error} hint={hint} />
@@ -53,10 +56,12 @@ export const TextField = forwardRef<HTMLInputElement, TextFieldProps>(function T
 });
 
 type TextAreaFieldProps = FieldExtras &
-  Omit<TextareaHTMLAttributes<HTMLTextAreaElement>, "className">;
+  Omit<TextareaHTMLAttributes<HTMLTextAreaElement>, "className"> & {
+    className?: string;
+  };
 
 export const TextAreaField = forwardRef<HTMLTextAreaElement, TextAreaFieldProps>(
-  function TextAreaField({ id, label, error, hint, ...rest }, ref) {
+  function TextAreaField({ id, label, error, hint, className, ...rest }, ref) {
     return (
       <div>
         <label htmlFor={id} className="mb-2 block text-sm font-extrabold">
@@ -67,7 +72,7 @@ export const TextAreaField = forwardRef<HTMLTextAreaElement, TextAreaFieldProps>
           ref={ref}
           aria-invalid={error ? true : undefined}
           aria-describedby={describedBy({ id, error, hint })}
-          className={`${inputClass} min-h-28 resize-y ${error ? "border-ink" : "border-transparent"}`}
+          className={`${inputClass} min-h-28 resize-y ${error ? "border-ink" : "border-transparent"}${className ? ` ${className}` : ""}`}
           {...rest}
         />
         <FieldMessage id={id} error={error} hint={hint} />

@@ -1,27 +1,22 @@
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import PanelHeader from "@/components/panel/PanelHeader";
+import RequestFiles from "@/components/panel/RequestFiles";
+import ShelterRequestFilesEditor from "@/components/panel/ShelterRequestFilesEditor";
 import { primaryButtonClass, secondaryButtonClass } from "@/components/auth/styles";
 import { TextAreaField, TextField } from "@/components/auth/TextField";
 import { ApiError, apiClient } from "@/lib/apiClient";
 import { supabase } from "@/lib/supabaseClient";
+import {
+  fetchMyShelterRequest,
+  MIN_SHELTER_PHOTOS,
+  REQUIRED_DOCUMENT_TYPES,
+  saveShelterCorrectionsAndResubmit,
+  type ShelterDocumentType,
+} from "@/services/shelterRequest.service";
 import { useAuthStore } from "@/store/useAuthStore";
 import type { EstadoRefugio } from "@/types/database";
-
-interface ShelterRequestRecord {
-  id: string;
-  nombre: string;
-  nombre_responsable: string;
-  correo: string;
-  telefono: string;
-  ciudad: string;
-  direccion: string;
-  descripcion: string;
-  estado: EstadoRefugio;
-  motivo_estado: string | null;
-  enviada_en: string | null;
-  creado_en: string;
-}
 
 /* Estados del refugio (RN-01). */
 type StatusKey = "correo" | "pendiente" | "informacion" | "rechazado" | "activo" | "suspendido";
@@ -280,10 +275,9 @@ function Description({ status, email }: { status: StatusKey; email: string }) {
 
 export default function ShelterRequestStatusPage() {
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const { user, refreshContext } = useAuthStore();
-  const [shelter, setShelter] = useState<ShelterRequestRecord | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  const userId = user?.id ?? "";
   const [actionMsg, setActionMsg] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [actionLoading, setActionLoading] = useState(false);
@@ -297,45 +291,50 @@ export default function ShelterRequestStatusPage() {
     descripcion: "",
   });
 
-  const loadShelter = useCallback(async () => {
-    if (!user) return;
-    setLoading(true);
-    setLoadError(null);
-    try {
-      const { data, error } = await supabase
-        .from("refugios")
-        .select(
-          "id, nombre, nombre_responsable, correo, telefono, ciudad, direccion, descripcion, estado, motivo_estado, enviada_en, creado_en"
-        )
-        .eq("responsable_id", user.id)
-        .maybeSingle();
+  const [docReplacements, setDocReplacements] = useState<Partial<Record<ShelterDocumentType, File>>>({});
+  const [photoReplacements, setPhotoReplacements] = useState<Record<string, File>>({});
+  const [addedPhotos, setAddedPhotos] = useState<File[]>([]);
+  const [removedPhotoIds, setRemovedPhotoIds] = useState<string[]>([]);
 
-      if (error) {
-        setLoadError("No pudimos cargar los datos de tu solicitud.");
-        return;
-      }
+  const {
+    data: details = null,
+    isLoading: loading,
+    isError,
+    error,
+    refetch: loadShelter,
+  } = useQuery({
+    queryKey: ["panel", "my-shelter-request", userId],
+    queryFn: () => fetchMyShelterRequest(userId),
+    enabled: Boolean(userId),
+  });
 
-      if (data) {
-        const record = data as ShelterRequestRecord;
-        setShelter(record);
-        setFormValues({
-          nombre: record.nombre,
-          ciudad: record.ciudad,
-          direccion: record.direccion,
-          telefono: record.telefono,
-          descripcion: record.descripcion,
-        });
-      }
-    } catch {
-      setLoadError("Ocurrió un error al consultar el estado de tu solicitud.");
-    } finally {
-      setLoading(false);
-    }
-  }, [user]);
+  const shelter = details?.shelter ?? null;
+  const documents = details?.documents ?? [];
+  const photos = details?.photos ?? [];
+
+  const loadError = isError
+    ? error instanceof Error
+      ? error.message
+      : "Ocurrió un error al consultar el estado de tu solicitud."
+    : null;
 
   useEffect(() => {
-    void loadShelter();
-  }, [loadShelter]);
+    if (!shelter || editingInfo) return;
+    setFormValues({
+      nombre: shelter.nombre,
+      ciudad: shelter.ciudad,
+      direccion: shelter.direccion,
+      telefono: shelter.telefono,
+      descripcion: shelter.descripcion,
+    });
+  }, [shelter, editingInfo]);
+
+  function resetFileChanges() {
+    setDocReplacements({});
+    setPhotoReplacements({});
+    setAddedPhotos([]);
+    setRemovedPhotoIds([]);
+  }
 
   async function handleResendEmail() {
     if (!user?.email) return;
@@ -362,8 +361,8 @@ export default function ShelterRequestStatusPage() {
     setActionLoading(true);
     try {
       await apiClient.post("/auth/submit-shelter-request");
-      await refreshContext();
-      await loadShelter();
+      await refreshContext(undefined, { silent: true });
+      await queryClient.invalidateQueries({ queryKey: ["panel", "my-shelter-request", userId] });
       setActionMsg("Tu solicitud fue enviada a revisión correctamente.");
     } catch (err) {
       setActionError(
@@ -380,32 +379,54 @@ export default function ShelterRequestStatusPage() {
     if (!shelter) return;
     setActionError(null);
     setActionMsg(null);
+
+    if (
+      formValues.nombre.trim().length < 2 ||
+      formValues.ciudad.trim().length < 2 ||
+      formValues.direccion.trim().length < 5 ||
+      formValues.telefono.trim().length < 7 ||
+      formValues.descripcion.trim().length < 10
+    ) {
+      setActionError("Completa correctamente todos los datos del refugio antes de reenviar.");
+      return;
+    }
+
+    const missingDoc = REQUIRED_DOCUMENT_TYPES.some(
+      (tipo) => !docReplacements[tipo] && !documents.some((d) => d.tipo === tipo)
+    );
+    if (missingDoc) {
+      setActionError("Debes contar con los 3 documentos obligatorios adjuntos.");
+      return;
+    }
+
+    const finalPhotosCount =
+      photos.filter((p) => !removedPhotoIds.includes(p.id)).length + addedPhotos.length;
+    if (finalPhotosCount < MIN_SHELTER_PHOTOS) {
+      setActionError(`El refugio debe conservar al menos ${MIN_SHELTER_PHOTOS} fotos.`);
+      return;
+    }
+
     setActionLoading(true);
     try {
-      const { error: updErr } = await supabase
-        .from("refugios")
-        .update({
-          nombre: formValues.nombre.trim(),
-          ciudad: formValues.ciudad.trim(),
-          direccion: formValues.direccion.trim(),
-          telefono: formValues.telefono.trim(),
-          descripcion: formValues.descripcion.trim(),
-        })
-        .eq("id", shelter.id);
+      await saveShelterCorrectionsAndResubmit({
+        refugioId: shelter.id,
+        fields: formValues,
+        documentReplacements: docReplacements,
+        existingDocuments: documents,
+        photoReplacements,
+        addedPhotos,
+        removedPhotoIds,
+        existingPhotos: photos,
+      });
 
-      if (updErr) {
-        setActionError("No pudimos guardar los cambios de tu refugio.");
-        return;
-      }
-
-      await apiClient.post("/auth/submit-shelter-request");
-      await refreshContext();
-      await loadShelter();
+      await refreshContext(undefined, { silent: true });
+      await queryClient.invalidateQueries({ queryKey: ["panel", "my-shelter-request", userId] });
+      resetFileChanges();
       setEditingInfo(false);
-      setActionMsg("Tus cambios fueron enviados y tu solicitud volvió a revisión.");
+      setActionMsg("Tus correcciones y archivos fueron enviados y tu solicitud volvió a revisión.");
     } catch (err) {
       setActionError(
-        err instanceof ApiError
+        err instanceof ApiError || err instanceof Error
           ? err.message
           : "No pudimos reenviar tu solicitud. Verifica los campos e inténtalo de nuevo."
       );
@@ -578,6 +599,48 @@ export default function ShelterRequestStatusPage() {
                     value={formValues.descripcion}
                     onChange={(e) => setFormValues((p) => ({ ...p, descripcion: e.target.value }))}
                   />
+
+                  <ShelterRequestFilesEditor
+                    documents={documents}
+                    photos={photos}
+                    documentReplacements={docReplacements}
+                    onDocumentReplace={(tipo, file) =>
+                      setDocReplacements((prev) => ({ ...prev, [tipo]: file }))
+                    }
+                    onDocumentReset={(tipo) =>
+                      setDocReplacements((prev) => {
+                        const copy = { ...prev };
+                        delete copy[tipo];
+                        return copy;
+                      })
+                    }
+                    photoReplacements={photoReplacements}
+                    onPhotoReplace={(photoId, file) =>
+                      setPhotoReplacements((prev) => ({ ...prev, [photoId]: file }))
+                    }
+                    onPhotoReplaceReset={(photoId) =>
+                      setPhotoReplacements((prev) => {
+                        const copy = { ...prev };
+                        delete copy[photoId];
+                        return copy;
+                      })
+                    }
+                    addedPhotos={addedPhotos}
+                    onAddPhotos={(files) => setAddedPhotos((prev) => [...prev, ...files])}
+                    onRemoveAddedPhoto={(index) =>
+                      setAddedPhotos((prev) => prev.filter((_, i) => i !== index))
+                    }
+                    removedPhotoIds={removedPhotoIds}
+                    onToggleRemovePhoto={(photoId) =>
+                      setRemovedPhotoIds((prev) =>
+                        prev.includes(photoId)
+                          ? prev.filter((id) => id !== photoId)
+                          : [...prev, photoId]
+                      )
+                    }
+                    disabled={actionLoading}
+                  />
+
                   <div className="flex flex-wrap gap-3 pt-2">
                     <button
                       type="button"
@@ -590,7 +653,11 @@ export default function ShelterRequestStatusPage() {
                     <button
                       type="button"
                       disabled={actionLoading}
-                      onClick={() => setEditingInfo(false)}
+                      onClick={() => {
+                        resetFileChanges();
+                        setActionError(null);
+                        setEditingInfo(false);
+                      }}
                       className={`${secondaryButtonClass} max-w-40`}
                     >
                       Cancelar
@@ -649,6 +716,12 @@ export default function ShelterRequestStatusPage() {
                   </div>
                 ))}
               </dl>
+
+              {!editingInfo && (
+                <div className="mt-8 border-t border-ink/10 pt-8">
+                  <RequestFiles documents={documents} photos={photos} />
+                </div>
+              )}
             </section>
           </>
         )}

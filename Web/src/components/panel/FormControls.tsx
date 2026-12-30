@@ -4,10 +4,12 @@ import { inputClass } from "@/components/auth/styles";
 /* Controles de formulario del panel que no existen en components/auth: lista desplegable y opciones
    tipo botón. Los campos de texto, números y descripción usan TextField y TextAreaField. */
 
+type SelectOption = string | { value: string; label: string };
+
 type SelectFieldProps = Omit<SelectHTMLAttributes<HTMLSelectElement>, "className"> & {
   id: string;
   label: string;
-  options: readonly string[];
+  options: readonly SelectOption[];
   placeholder?: string;
   error?: string;
   hint?: string;
@@ -34,11 +36,15 @@ export const SelectField = forwardRef<HTMLSelectElement, SelectFieldProps>(funct
           {...rest}
         >
           <option value="">{placeholder}</option>
-          {options.map((option) => (
-            <option key={option} value={option}>
-              {option}
-            </option>
-          ))}
+          {options.map((option) => {
+            const value = typeof option === "string" ? option : option.value;
+            const text = typeof option === "string" ? option : option.label;
+            return (
+              <option key={value} value={value}>
+                {text}
+              </option>
+            );
+          })}
         </select>
         <svg
           viewBox="0 0 24 24"

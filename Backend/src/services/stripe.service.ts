@@ -11,6 +11,26 @@ function requireStripe(): Stripe {
   return stripe;
 }
 
+function throwStripeApiError(err: unknown, fallback: string): never {
+  if (err instanceof AppError) throw err;
+  if (err instanceof Stripe.errors.StripeError) {
+    if (err.type === "StripeAuthenticationError") {
+      throw new AppError("La clave de Stripe configurada en el servidor es inválida.", 502);
+    }
+    if (err.code === "account_invalid" || err.statusCode === 404 || err.message?.includes("No such account")) {
+      throw new AppError(
+        "La cuenta de Stripe vinculada no existe o no pertenece al entorno actual de Stripe.",
+        400
+      );
+    }
+    throw new AppError(
+      err.message || fallback,
+      err.statusCode && err.statusCode >= 400 && err.statusCode < 500 ? err.statusCode : 502
+    );
+  }
+  throw err;
+}
+
 /**
  * Obtiene el refugio del administrador autenticado y verifica que esté Activo.
  */
@@ -39,49 +59,53 @@ export async function createConnectOnboardingLink(adminId: string) {
 
   let accountId = refugio.stripe_account_id;
 
-  if (!accountId) {
-    const account = await client.accounts.create({
-      type: "express",
-      country: "MX",
-      email: refugio.correo,
-      capabilities: {
-        card_payments: { requested: true },
-        transfers: { requested: true },
-      },
-      metadata: {
-        refugio_id: refugio.id,
-      },
-    });
-    accountId = account.id;
+  try {
+    if (!accountId) {
+      const account = await client.accounts.create({
+        type: "express",
+        country: "MX",
+        email: refugio.correo,
+        capabilities: {
+          card_payments: { requested: true },
+          transfers: { requested: true },
+        },
+        metadata: {
+          refugio_id: refugio.id,
+        },
+      });
+      accountId = account.id;
 
-    const { error: updError } = await supabaseAdmin
-      .from("refugios")
-      .update({
-        stripe_account_id: accountId,
-        stripe_estado: "en_proceso",
-      })
-      .eq("id", refugio.id);
+      const { error: updError } = await supabaseAdmin
+        .from("refugios")
+        .update({
+          stripe_account_id: accountId,
+          stripe_estado: "en_proceso",
+        })
+        .eq("id", refugio.id);
 
-    if (updError) {
-      throw new AppError(`No se pudo guardar la cuenta de Stripe: ${updError.message}`, 500);
+      if (updError) {
+        throw new AppError(`No se pudo guardar la cuenta de Stripe: ${updError.message}`, 500);
+      }
     }
+
+    const returnUrl = `${env.WEB_URL}/refugio/donaciones?stripe=return`;
+    const refreshUrl = `${env.WEB_URL}/refugio/donaciones?stripe=refresh`;
+
+    const accountLink = await client.accountLinks.create({
+      account: accountId,
+      refresh_url: refreshUrl,
+      return_url: returnUrl,
+      type: "account_onboarding",
+    });
+
+    return {
+      url: accountLink.url,
+      stripe_account_id: accountId,
+      stripe_estado: refugio.stripe_estado === "sin_vincular" ? "en_proceso" : refugio.stripe_estado,
+    };
+  } catch (err) {
+    throwStripeApiError(err, "No se pudo iniciar la vinculación con Stripe.");
   }
-
-  const returnUrl = `${env.WEB_URL}/refugio/donaciones?stripe=return`;
-  const refreshUrl = `${env.WEB_URL}/refugio/donaciones?stripe=refresh`;
-
-  const accountLink = await client.accountLinks.create({
-    account: accountId,
-    refresh_url: refreshUrl,
-    return_url: returnUrl,
-    type: "account_onboarding",
-  });
-
-  return {
-    url: accountLink.url,
-    stripe_account_id: accountId,
-    stripe_estado: refugio.stripe_estado === "sin_vincular" ? "en_proceso" : refugio.stripe_estado,
-  };
 }
 
 /**
@@ -92,21 +116,31 @@ export async function syncConnectStatus(adminId: string) {
   const refugio = await getActiveShelterForAdmin(adminId);
 
   if (!refugio.stripe_account_id) {
-    return { stripe_estado: "sin_vincular", charges_enabled: false };
+    return {
+      stripe_estado: "sin_vincular",
+      charges_enabled: false,
+      details_submitted: false,
+      stripe_account_last4: null,
+    };
   }
 
-  const account = await client.accounts.retrieve(refugio.stripe_account_id);
-  const nuevoEstado = account.charges_enabled && account.details_submitted ? "vinculada" : "en_proceso";
+  try {
+    const account = await client.accounts.retrieve(refugio.stripe_account_id);
+    const nuevoEstado = account.charges_enabled && account.details_submitted ? "vinculada" : "en_proceso";
 
-  if (nuevoEstado !== refugio.stripe_estado) {
-    await supabaseAdmin.from("refugios").update({ stripe_estado: nuevoEstado }).eq("id", refugio.id);
+    if (nuevoEstado !== refugio.stripe_estado) {
+      await supabaseAdmin.from("refugios").update({ stripe_estado: nuevoEstado }).eq("id", refugio.id);
+    }
+
+    return {
+      stripe_estado: nuevoEstado,
+      charges_enabled: account.charges_enabled,
+      details_submitted: account.details_submitted,
+      stripe_account_last4: refugio.stripe_account_id.slice(-4),
+    };
+  } catch (err) {
+    throwStripeApiError(err, "No se pudo consultar el estado de la cuenta en Stripe.");
   }
-
-  return {
-    stripe_estado: nuevoEstado,
-    charges_enabled: account.charges_enabled,
-    details_submitted: account.details_submitted,
-  };
 }
 
 /**
